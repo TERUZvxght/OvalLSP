@@ -82,7 +82,7 @@ RSpec.describe "an argument whose class has an ancestor nobody could identify" d
   # reported when the argument call is absent, so if it goes missing here
   # the file lost diagnostics it was already producing.
   UNIDENTIFIED_ANCESTOR_SOURCE = <<~SRC
-    class Widget < Data.define(:size)
+    class Widget < parent_for(:size)
     end
 
     class Registry

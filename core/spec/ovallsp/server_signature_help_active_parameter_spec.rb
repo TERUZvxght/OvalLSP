@@ -277,11 +277,11 @@ RSpec.describe "Ovallsp::Server signature help active parameter" do
       end
     RUBY
     # `    p(1, 2, 3, |4)` -> line 2, char 15: past every fixed parameter of
-    # every overload, so only `p(_Inspect, _Inspect, ...)`'s rest receives it
+    # every overload, so only `p(_Inspect arg0, _Inspect arg1, *_Inspect rest)`'s rest receives it
     result = ask_signature(kernel_p, 2, 15)
     selected = result[:signatures].fetch(result[:activeSignature])
     rest = selected[:parameters].fetch(result[:activeParameter])[:label]
-    expect(selected[:label][rest[0]...rest[1]]).to eq("...")
+    expect(selected[:label][rest[0]...rest[1]]).to eq("*_Inspect rest")
   end
 
   it "keeps the highlight inside the signature it selects among RBS overloads" do

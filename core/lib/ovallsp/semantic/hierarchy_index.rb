@@ -293,6 +293,7 @@ module Ovallsp
       def gem_index=(index)
         @mutex.synchronize do
           @gem_index = index
+          @generation += 1
           @ancestors_memo.clear
         end
       end
@@ -311,7 +312,10 @@ module Ovallsp
       # environment object does not change, only its contents, so there is
       # nothing to assign.
       def signatures_reloaded
-        @mutex.synchronize { @ancestors_memo.clear }
+        @mutex.synchronize do
+          @generation += 1
+          @ancestors_memo.clear
+        end
       end
 
       # **Memoised for one generation.** `024.45`'s profile puts the chain
@@ -332,9 +336,53 @@ module Ovallsp
         @mutex.synchronize do
           @ancestors_memo.fetch(key) do
             entries = compute_ancestors_locked(type_name, singleton: singleton, visited: Set.new)
-            deduped = dedupe_named(singleton ? entries + singleton_tail_for(type_name, entries) : entries, singleton)
+            deduped = dedupe_named(singleton ? entries + rooted(singleton_tail_for(type_name, entries), Set.new) : entries, singleton)
             @ancestors_memo[key] = deduped.freeze
           end
+        end
+      end
+
+      # The classes and modules `type_name` names in its own body.
+      def direct_supertypes(type_name)
+        canonical = canonical_name(type_name)
+        @mutex.synchronize do
+          named = [superclass_of(canonical), *@prepends_by_owner[canonical], *@includes_by_owner[canonical],
+                   *@extends_by_owner[canonical]].compact
+          named.filter_map { |fact| target_of(fact) }.uniq
+        end
+      end
+
+      # The classes and modules that name `type_name` in theirs.
+      def direct_subtypes(type_name)
+        canonical = canonical_name(type_name)
+        last = canonical.split("::").last
+        @mutex.synchronize do
+          superclasses = @superclass_by_owner.values
+          facts = superclasses + [@prepends_by_owner, @includes_by_owner].flat_map { |by_owner| by_owner.values.flatten }
+          facts.select { |fact| fact.target.to_s.split("::").last == last && target_of(fact) == canonical }
+               .map(&:owner).uniq.sort
+        end
+      end
+
+      def module?(type_name)
+        canonical = canonical_name(type_name)
+        (kind_of(canonical) || declared_kind(canonical)) == :module
+      end
+
+      # Whether some class that has `ancestor` in its chain mixes the
+      # module in: the module's methods are then ones an `ancestor` may
+      # answer.
+      def mixed_into_descendant?(module_name, ancestor)
+        target = canonical_name(module_name)
+        last = target.split("::").last
+        owners = @mutex.synchronize do
+          [@includes_by_owner, @prepends_by_owner, @extends_by_owner, @concern_markers_by_owner].flat_map do |facts|
+            facts.filter_map { |owner, list| owner if list.any? { |fact| fact.target.to_s.split("::").last == last } }
+          end.uniq
+        end
+        wanted = canonical_name(ancestor)
+        owners.any? do |owner|
+          ancestors(owner).any? { |entry| entry.identified? && canonical_name(entry.identified_name) == wanted }
         end
       end
 
@@ -396,11 +444,18 @@ module Ovallsp
       # `024.87` is the entry that needs it. Asking here, rather than
       # inside every gem-index lookup, is what keeps a workspace class
       # from being answered for out of a same-named gem class.
+      QUERY_CLASSES = {
+        "Relation" => "ActiveRecord::Relation", "CollectionProxy" => "ActiveRecord::Associations::CollectionProxy"
+      }.freeze
+
       def canonical_name(type_name)
         resolved = @workspace_index.resolve_type_name(type_name)
         return resolved if resolved
 
         bare = type_name.to_s
+        full = QUERY_CLASSES[bare]
+        return "::#{full}" if full && @workspace_index.resolve_type_name("::#{full}")
+
         return bare unless free_for_a_gem_to_claim?(bare)
 
         @gem_index.resolve_simple_name(bare) || bare
@@ -495,7 +550,7 @@ module Ovallsp
 
         @includes_by_owner.fetch(canonical, []).reverse_each { |fact| entries.concat(ancestor_entries_for(fact, visited)) }
 
-        superclass_fact = @superclass_by_owner[canonical]
+        superclass_fact = superclass_of(canonical)
         if superclass_fact && unresolvable_superclass?(superclass_fact.target)
           # `class Foo < <expression>`: the class has a parent whose name
           # we cannot resolve, so its method set is unbounded. Recorded as
@@ -505,13 +560,15 @@ module Ovallsp
           # its own DSL calls as undefined methods.
           entries << AncestorEntry.unidentified(origin: :superclass, location: nil)
         elsif superclass_fact && ROOT_SUPERCLASS_NAMES.include?(superclass_fact.target)
-          entries.concat(DEFAULT_OBJECT_CHAIN)
+          entries.concat(rooted(DEFAULT_OBJECT_CHAIN, visited))
         elsif superclass_fact
           entries.concat(
             compute_ancestors_locked(superclass_fact.target, singleton: false, visited: visited, origin_for_self: :superclass)
           )
+        elsif (declared = declared_ancestry(canonical)).any?
+          declared.each { |name| entries.concat(declared_link(name, visited)) }
         elsif kind_of(canonical) == :class
-          entries.concat(DEFAULT_OBJECT_CHAIN)
+          entries.concat(rooted(DEFAULT_OBJECT_CHAIN, visited))
         end
 
         entries.concat(gem_ancestry(canonical, entries))
@@ -539,6 +596,63 @@ module Ovallsp
       # Only the gem's own links are added. `Object`/`Kernel`/
       # `BasicObject` come from the default chain, which is what every
       # other rooted class gets.
+      # What Ruby's own signatures say a class inherits, for one no source
+      # in reach gives a superclass: `String` is Comparable whether or not
+      # some gem opened it to add a method.
+      def declared_ancestry(canonical)
+        return [] unless @signatures
+
+        chain = @signatures.ancestors(qualify(canonical))
+        return [] if Signatures::Environment.unavailable?(chain)
+
+        chain.map { |name| Index::SymbolId.bare_name(name) } - [Index::SymbolId.bare_name(canonical)]
+      end
+
+      # Ruby's own links, each with what somebody mixed into it: `class
+      # Object; include Tryable; end` gives every object a `try`. What is
+      # mixed into them is in every chain too, and is marked as they are.
+      def rooted(chain, visited)
+        chain.flat_map do |entry|
+          next [entry] if entry.origin == :singleton_of || !entry.identified?
+
+          owner = canonical_name("::#{entry.identified_name}")
+          mixed_in = lambda do |facts|
+            facts.fetch(owner, []).reverse.flat_map { |fact| ancestor_entries_for(fact, visited) }
+                 .map { |link| link.with(origin: entry.origin) }
+          end
+          mixed_in.call(@prepends_by_owner) + [entry] + mixed_in.call(@includes_by_owner)
+        end
+      end
+
+      # One link of it, with whatever the workspace or a gem mixed in there.
+      def declared_link(name, visited)
+        canonical = canonical_name("::#{name}")
+        return [] if visited.include?([canonical, false])
+
+        visited << [canonical, false]
+        origin = DEFAULT_CHAIN_NAMES.include?(Index::SymbolId.bare_name(name)) ? :default : nil
+        mixed_in = lambda do |facts|
+          facts.fetch(canonical, []).reverse.flat_map { |fact| ancestor_entries_for(fact, visited) }
+               .map { |link| origin ? link.with(origin: origin) : link }
+        end
+        kind = kind_of(canonical)
+        mixed_in.call(@prepends_by_owner) +
+          [AncestorEntry.identified(name: kind ? canonical : name, kind: kind || declared_kind(name),
+                                    origin: origin || :superclass, location: nil)] +
+          mixed_in.call(@includes_by_owner)
+      end
+
+      def declared_kind(name)
+        return nil unless @signatures&.declares?(name)
+
+        declared_class?(name) ? :class : :module
+      end
+
+      def declared_class?(name)
+        bare = Index::SymbolId.bare_name(name)
+        bare == "BasicObject" || declared_ancestry(name).include?("BasicObject")
+      end
+
       def gem_ancestry(canonical, entries)
         return [] if @gem_index.empty?
         # **Classes only.** Rooting a module`s chain makes every
@@ -635,7 +749,7 @@ module Ovallsp
         @extends_by_owner.fetch(canonical, []).reverse_each { |fact| entries.concat(ancestor_entries_for(fact, visited)) }
         entries.concat(concern_class_method_entries(canonical, visited))
 
-        superclass_fact = @superclass_by_owner[canonical]
+        superclass_fact = superclass_of(canonical)
         if superclass_fact && unresolvable_superclass?(superclass_fact.target)
           # Unbounded parent: no tail, for the same reason the instance
           # side omits one. Appending Class/Module here would say the
@@ -647,6 +761,9 @@ module Ovallsp
           entries.concat(
             compute_ancestors_locked(superclass_fact.target, singleton: true, visited: visited, origin_for_self: :superclass)
           )
+        elsif superclass_fact.nil?
+          parent = declared_ancestry(canonical).find { |name| declared_class?(name) && !DEFAULT_CHAIN_NAMES.include?(name) }
+          entries.concat(compute_ancestors_locked(parent, singleton: true, visited: visited, origin_for_self: :superclass)) if parent
         end
 
         entries
@@ -763,7 +880,7 @@ module Ovallsp
 
         facts = @includes_by_owner.fetch(canonical, []) + @prepends_by_owner.fetch(canonical, [])
         facts.flat_map do |fact|
-          target = Index::SymbolId.qualify_owner(canonical_name(fact.target))
+          target = Index::SymbolId.qualify_owner(target_of(fact))
           next [] unless concern?(target)
 
           [target, *concern_targets(target, seen)]
@@ -776,7 +893,7 @@ module Ovallsp
       def concern?(target)
         return true unless @concern_markers_by_owner.fetch(target, []).empty?
 
-        @extends_by_owner.fetch(target, []).any? { |fact| concern_marker_name?(fact.target) }
+        @extends_by_owner.fetch(target, []).any? { |fact| concern_marker_name?(target_of(fact)) }
       end
 
       # **Matched on the name it resolves to, not the name as written.**
@@ -789,17 +906,9 @@ module Ovallsp
       # methods. Fourteen of the fifteen false reports a `reproduce`
       # round measured this release adding.
       #
-      # `#canonical_name` is what does the work, and it is enough on its
-      # own: it resolves the bare `Concern` written inside
-      # `module ActiveSupport` to `::ActiveSupport::Concern`, so the
-      # suffix test matches. 0.2.11 added `|| name.split("::").last ==
-      # "Concern"` beside it and documented the loosening as a deliberate
-      # trade -- it was dead code, and the trade was never being made.
-      # Found by `scripts/check_pinned_mutations.rb` on its first run:
-      # removing the clause left the example that supposedly needed it
-      # passing.
+      # `target` is what `#target_of` resolved.
       def concern_marker_name?(target)
-        Index::SymbolId.bare_name(canonical_name(target).to_s).end_with?("ActiveSupport::Concern")
+        Index::SymbolId.bare_name(target.to_s).end_with?("ActiveSupport::Concern")
       end
 
       # What the *receiver* is, which is what its singleton chain ends in:
@@ -835,11 +944,27 @@ module Ovallsp
         # a workspace name the workspace could not classify keeps the
         # answer it had. Written without either guard, 25 examples
         # failed on workspace types this never used to speak about.
-        case kind_of(canonical) || (@gem_index.knows?(canonical) && kind_for_gem(canonical) == :class ? :class : nil)
+        case kind_of(canonical) || declared_kind(canonical) || (@gem_index.knows?(canonical) && kind_for_gem(canonical) == :class ? :class : nil)
         when :class then DEFAULT_CLASS_SINGLETON_CHAIN
         when :module then DEFAULT_MODULE_SINGLETON_CHAIN
         else []
         end
+      end
+
+      # The superclass as its `class` line means it: `class Base < Rendering`
+      # inside `module Views` is `Views::Rendering` when there is one.
+      def superclass_of(canonical)
+        fact = @superclass_by_owner[canonical]
+        return fact unless fact&.target
+
+        nested = @workspace_index.nested_type_name(fact.target, nesting: fact.nesting)
+        nested ? fact.with(target: nested) : fact
+      end
+
+      def target_of(fact)
+        return nil unless fact.target
+
+        canonical_name(@workspace_index.nested_type_name(fact.target, nesting: fact.nesting) || fact.target)
       end
 
       # A parent this index cannot identify, which is two things rather

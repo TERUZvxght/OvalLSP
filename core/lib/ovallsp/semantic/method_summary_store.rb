@@ -27,7 +27,24 @@ module Ovallsp
     # and grepping both trees found writers only. A field nobody reads
     # is a field the next reader has to work out the meaning of before
     # discovering it has none (`048`).
-    MethodSummary = Data.define(:symbol_id, :return_type, :dependencies, :confidence, :generation, :status)
+    #
+    # - yields: the types the method passes to its block, by position.
+    # - variable_writes: name => type, for every instance or class variable
+    #   the method assigns.
+    # - answer: the return type with Types::BLOCK_RESULT still standing
+    #   where the method hands back what its block said.
+    MethodSummary = Data.define(:symbol_id, :return_type, :dependencies, :confidence, :generation, :status,
+                                :yields, :variable_writes, :answer) do
+      def initialize(return_type:, yields: [].freeze, variable_writes: {}.freeze, answer: return_type, **rest)
+        super
+      end
+
+      # The return type of one call, whose block answered `block_type`, on
+      # the receiver `bindings` says what `self` and `instance` are for.
+      def return_type_with(block_type, bindings = {})
+        Types.substitute(answer, bindings.merge(Types::BLOCK_RESULT.name => block_type))
+      end
+    end
 
     # Caches MethodSummary by SymbolId and tracks a reverse dependency
     # graph (who calls whom) so invalidating one method's summary also
@@ -45,6 +62,8 @@ module Ovallsp
         # ever used to walk "what needs to be invalidated".
         @dependents = Hash.new { |h, k| h[k] = Set.new }
         @generation = 0
+        @lasting = Set.new
+        @tentative = {}
       end
 
       def generation
@@ -57,8 +76,10 @@ module Ovallsp
 
       # Installs `summary`, replacing any prior summary (and its reverse
       # dependency edges) for the same symbol_id.
-      def replace(summary)
+      # `lasting` is a summary no edit to the workspace changes: a gem's.
+      def replace(summary, lasting: false)
         @mutex.synchronize do
+          lasting ? @lasting << summary.symbol_id : @lasting.delete(summary.symbol_id)
           remove_edges_locked(summary.symbol_id)
           summary.dependencies.each { |dep| @dependents[dep] << summary.symbol_id }
           @summaries[summary.symbol_id] = summary
@@ -74,6 +95,7 @@ module Ovallsp
       # includes ids that were never cached, harmlessly).
       def invalidate(symbol_ids)
         @mutex.synchronize do
+          @tentative.clear
           to_remove = Set.new
           queue = Array(symbol_ids).dup
           until queue.empty?
@@ -103,9 +125,41 @@ module Ovallsp
       # recomputed against the new ModelRegistry.
       def clear
         @mutex.synchronize do
-          return if @summaries.empty?
+          return if @summaries.empty? && @tentative.empty?
 
           @summaries.clear
+          @lasting.clear
+          @tentative.clear
+          @dependents.clear
+          @generation += 1
+        end
+      end
+
+      # An answer cut short by its own recursion. Asked again it is likely
+      # to be cut short the same way, and a class whose methods all lean on
+      # one another asks thousands of times, so the third is kept.
+      ATTEMPTS = 3
+
+      def offer(summary)
+        @mutex.synchronize do
+          attempts, = @tentative[summary.symbol_id]
+          @tentative[summary.symbol_id] = [attempts.to_i + 1, summary]
+        end
+      end
+
+      def tentative(symbol_id)
+        attempts, summary = @mutex.synchronize { @tentative[symbol_id] }
+        summary if attempts && attempts >= ATTEMPTS
+      end
+
+      # Everything but what the installed gems' methods answer.
+      def clear_workspace
+        @mutex.synchronize do
+          @tentative.clear
+          gone = @summaries.keys.reject { |id| @lasting.include?(id) }
+          next if gone.empty?
+
+          gone.each { |id| @summaries.delete(id) }
           @dependents.clear
           @generation += 1
         end

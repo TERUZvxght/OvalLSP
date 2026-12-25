@@ -86,31 +86,24 @@ RSpec.describe "a class created by assignment" do
     expect(unknown_methods(assigned)).to eq(unknown_methods(keyworded))
   end
 
-  # **A form that generates members must not be enumerated**, and the
-  # corpus is what taught this. Naming these classes removed six
-  # `unresolved-constant` reports over 269 files of real gem source and
-  # added one wrong `unknown-method` --
-  # ``HeredocData has no method named `common_whitespace=` `` -- on a
-  # `Struct.new` accessor that plainly exists.
-  #
-  # Asked of Ruby rather than assumed:
+  # What generates members is asked what it generates:
   #
   #     Class.new(B).instance_methods(false)        # => []
   #     Struct.new(:a, :b).instance_methods(false)  # => [:a, :a=, :b, :b=]
   #     Data.define(:x).instance_methods(false)     # => [:x]
   #     Class.new(B) { def own_m; end }             # => [:own_m]
-  it "declines about a Struct, whose accessors it never sees" do
+  it "knows a Struct's accessors, and reports what it lacks" do
     index("Point = Struct.new(:x, :y)\n", "file:///s.rb")
-    document, = index("p = Point.new\np.x\np.definitely_absent\n", "file:///s2.rb")
+    document, = index("p = Point.new\np.x\np.y = 1\np.definitely_absent\n", "file:///s2.rb")
 
-    expect(unknown_methods(document)).to be_empty
+    expect(unknown_methods(document)).to eq(["definitely_absent"])
   end
 
-  it "declines about any of them given a block, whose body it does not attribute here" do
+  it "reads the methods of one given a block, and reports what it lacks" do
     index("Blocky = Class.new(Base) do\n  def own_m; end\nend\n", "file:///bl.rb")
-    document, = index("b = Blocky.new\nb.definitely_absent\n", "file:///bl2.rb")
+    document, = index("b = Blocky.new\nb.own_m\nb.definitely_absent\n", "file:///bl2.rb")
 
-    expect(unknown_methods(document)).to be_empty
+    expect(unknown_methods(document)).to eq(["definitely_absent"])
   end
 
   # And the half that is kept: a plain `Class.new(Base)` generates

@@ -54,6 +54,10 @@ module Ovallsp
         candidates.filter_map { |candidate| resolve_candidate(document, candidate, uri, generation) }
       end
 
+      def receiver_type_for(document, candidate)
+        ReceiverResolution.receiver_type_for(@workspace_index, document, candidate, @local_inferencer)
+      end
+
       private
 
       def resolve_candidate(document, candidate, uri, generation)
@@ -90,8 +94,10 @@ module Ovallsp
       end
 
       def resolve_ivar_or_cvar(candidate, uri, generation)
+        # `@a` in a class's own body and `@a` in its methods are two variables.
+        side = :class_level if candidate.kind == :ivar && candidate.singleton
         symbol_id = Index::SymbolId.new(kind: candidate.kind, owner: candidate.owner, name: candidate.name,
-                                         discriminator: nil)
+                                         discriminator: side)
         build_reference(candidate, symbol_id, :high, :source, nil, uri, generation)
       end
 
@@ -135,10 +141,6 @@ module Ovallsp
         # class body, where #receiver_type_for already resolves a
         # (fruitless) Nominal for that enclosing class.
         resolve_route_helper(candidate, uri, generation)
-      end
-
-      def receiver_type_for(document, candidate)
-        ReceiverResolution.receiver_type_for(@workspace_index, document, candidate, @local_inferencer)
       end
 
       def resolve_via_method_resolver(candidate, receiver_type, uri, generation)

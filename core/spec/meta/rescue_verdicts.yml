@@ -66,8 +66,6 @@
 "core/lib/ovallsp/cold_indexer.rb#safe_realpath": "contained: nil skips a path that cannot be resolved"
 "core/lib/ovallsp/diagnostics/engine.rb#ivar_names_tested_for_existence": "contained: nil, distinct from the empty list a file that tests nothing gives, and the caller declines on it"
 "core/lib/ovallsp/diagnostics/engine.rb#ivar_writes": "contained: nil reads as cannot enumerate, and the check declines"
-"core/lib/ovallsp/diagnostics/engine.rb#operator_expression?": "contained: true suppresses a report, which is the declining direction"
-"core/lib/ovallsp/diagnostics/engine.rb#rbs_known_constant?": "contained: true, so a question that cannot be asked declines rather than reports"
 "core/lib/ovallsp/io/framed_reader.rb#input_ready?": "contained: false means analyse now rather than wait, which is what every release before the settled-state drain did"
 "core/lib/ovallsp/io/framed_reader.rb#parse_body": surfaces
 "core/lib/ovallsp/io/framed_reader.rb#fill_buffer": surfaces
@@ -78,10 +76,6 @@
 "core/lib/ovallsp/local_inferencer.rb#method_nodes": "contained: an empty map means no method bodies to walk, so nothing is inferred"
 "core/lib/ovallsp/local_inferencer.rb#before_action_operations": "contained: an empty list means no filters found, so none are applied"
 "core/lib/ovallsp/local_inferencer.rb#static_render_target_for_node": "contained: nil means no render target found, and the view link is simply not offered"
-"core/lib/ovallsp/local_inferencer.rb#class_body_call_names": "contained: an empty list means no class-body calls seen, which opens no surface either way"
-"core/lib/ovallsp/local_inferencer.rb#eval_constant": "contained: Types::UNKNOWN, same"
-"core/lib/ovallsp/local_inferencer.rb#resolve_signature_call": "contained: nil reads as no signature to check against, so the argument checks decline"
-"core/lib/ovallsp/local_inferencer.rb#constant_receiver_name": "contained: nil reads as a receiver this engine cannot name, which is already its refusing shape"
 "core/lib/ovallsp/logger.rb#write": "contained: a logger that cannot write loses log lines; asserting anything from it is impossible"
 "core/lib/ovallsp/observation/collector.rb#handle": "contained: an observation that cannot be recorded contributes nothing, and the static answer stands"
 "core/lib/ovallsp/observation/collector.rb#defined_method": "contained: nil records no observation for that method"
@@ -112,11 +106,11 @@
 "core/lib/ovallsp/runtime_agent/agent.rb#resolve_owner": "contained: nil omits the observation rather than attributing it wrongly"
 "core/lib/ovallsp/runtime_agent/agent.rb#model_method_extras": surfaces
 "core/lib/ovallsp/runtime_agent/agent.rb#extract_columns": surfaces
+"core/lib/ovallsp/runtime_agent/agent.rb#surface_answer": "contained: nil is `absent`, which lists no methods, so nothing is called missing from it"
 "core/lib/ovallsp/runtime_agent/agent.rb#safely": "contained: the wrapper this file uses to omit one section of a reply"
 "core/lib/ovallsp/runtime_agent/agent.rb#normalize_source_location": surfaces
 "core/lib/ovallsp/runtime_agent/agent.rb#reload_routes_section": surfaces
 "core/lib/ovallsp/runtime_agent/agent.rb#reload_models_section": surfaces
-"core/lib/ovallsp/semantic/method_analyzer.rb#eval_constant_receiver_call": "contained: sets ctx[:degraded], which is this analyser's own way of saying the answer is partial"
 "core/lib/ovallsp/semantic_tokens.rb#collect": "contained: no tokens leaves the editor's own grammar in charge"
 "core/lib/ovallsp/server.rb#run": "contained: EOF breaks the loop, which is how a closed client ends a session"
 "core/lib/ovallsp/server.rb#run[2]": "surfaces: a malformed frame is logged and the settled analysis drained before the loop continues"
@@ -145,12 +139,14 @@
 "core/lib/ovallsp/views/controller_ivars.rb#assigned_ivars_for": surfaces
 "core/lib/ovallsp/views/controller_ivars.rb#renders_something?": "contained: true, and the caller returns nil on it -- the declining direction"
 "core/lib/ovallsp/document_from_disk.rb#load": surfaces
+"core/lib/ovallsp/server.rb#syntactic_definitions": "surfaces: logged, and nil hands the question to the name-based lookup"
 "core/lib/ovallsp/server.rb#declaration_at_cursor": "contained: an empty list answers no definition, never a wrong one"
 "core/lib/ovallsp/server.rb#compute_structural_tokens": "contained: no semantic tokens leaves the editor's own grammar in charge"
 "core/lib/ovallsp/server.rb#compute_non_code_spans": "contained: an empty mask makes the def-position test answer true, which suppresses signature help rather than offering it"
 "core/lib/ovallsp/server.rb#analyze_changed_files_later": surfaces
 "core/lib/ovallsp/server.rb#reindex_from_disk": surfaces
 "core/lib/ovallsp/server.rb#refresh_routes": surfaces
+"core/lib/ovallsp/server.rb#refresh_source_models": "surfaces: logged, and what was known of the models stays"
 "core/lib/ovallsp/server.rb#refresh_models": "contained: one model's failure is caught per model so the batch is not lost, which is why the rescue is where it is"
 "core/lib/ovallsp/server.rb#refresh_models[2]": "contained: falls back to the name as written, a narrower answer"
 "core/lib/ovallsp/server.rb#refresh_models[3]": surfaces
@@ -170,7 +166,7 @@
 "core/lib/ovallsp/signatures/environment.rb#add_gem_signatures[2]": surfaces
 "core/lib/ovallsp/signatures/environment.rb#build_signature_method": surfaces
 "core/lib/ovallsp/signatures/environment.rb#build_definition_uncached": "contained: nil reads as no signature, which is what a type without one gives -- and now records the failure, so a definition that could not be built is explainable rather than silent (024.223). Renamed from #build_definition in 0.2.18 when the memo went in front of it (024.45) -- the failure is still caught here, and now remembered, so a build that fails is recorded once rather than on every ask"
-"core/lib/ovallsp/signatures/environment.rb#signature_location": "contained: nil means hover shows no source link, never a wrong one"
+"core/lib/ovallsp/signatures/environment.rb#location_of": "contained: nil means hover shows no source link, never a wrong one"
 "core/lib/ovallsp/signatures/environment.rb#compute_member_names": "contained: the RBI half when it has one, a narrower answer rather than a wrong one; UNAVAILABLE when it has none, because an empty list would read as this type declares no methods (024.223)"
 "core/lib/ovallsp/signatures/environment.rb#compute_ancestors": "contained: returns UNAVAILABLE, an empty chain a caller about to conclude not-declared-anywhere can tell from the [] an unknown type gives (024.223 -- the previous verdict here was wrong, and two consumers did turn the emptiness into an assertion)"
 "core/lib/ovallsp/signatures/environment.rb#rbs_type_name": "contained: nil reads as a type RBS does not name"
@@ -189,7 +185,30 @@
 "core/lib/ovallsp/signatures/type_converter.rb#convert": "contained: same"
 "core/lib/ovallsp/cache/store.rb#self.inside?": "contained: false refuses the removal, which is the safe direction for a guard whose whole job is refusing -- a root or a parent that cannot be resolved is one nothing can be removed from anyway, and the ordinary member of that family is a path another sweep already took"
 "core/lib/ovallsp/index/workspace_boundary.rb#inside?": "contained: false refuses to index the path, which is the safe direction -- a path that cannot be resolved (gone, a broken link, a loop) is not one to read, and ColdIndexer#safe_realpath named the same three errnos before this rule was shared"
-"core/lib/ovallsp/diagnostics/engine.rb#chain_link_understood?": "contained: true reads as 'something can say what is behind this link', which keeps the reach as wide as it was and can only leave a constant unreported -- the same direction #rbs_known_constant? takes two methods below, and for the same reason"
 "core/lib/ovallsp/uri_util.rb#to_path": "contained: nil means a uri this engine cannot turn into a path, and every caller skips it"
 "core/lib/ovallsp/vendor_compatibility.rb#check": "surfaces: returns a Result carrying `compatible?: false` and a reason the extension shows"
 "core/lib/ovallsp/workspace_diagnostics.rb#publish_for": surfaces
+"core/lib/ovallsp/diagnostics/constant_lookup.rb#self.standard_library": "contained: nil reads as 'anything may be the standard library's', so a directory that cannot be listed leaves constants unreported"
+"core/lib/ovallsp/inference/call_resolver.rb#signature_at": "contained: nil is no signature, which types the call Unknown"
+"core/lib/ovallsp/inference/evaluator.rb#constant_name": "contained: nil is a path with a computed part in it, which has no name to give"
+"core/lib/ovallsp/inference/file_analysis.rb#with_trail": "contained: the body that ran out of budget stays unevaluated, and every node of it answers Unknown"
+"core/lib/ovallsp/inference/file_analysis.rb#with_trail[2]": "contained: as above, and #failures keeps the exception for whoever asks why"
+"core/lib/ovallsp/interpreter.rb#defines?": "contained: NameError is Ruby's own answer that nothing is defined there"
+"core/lib/ovallsp/library/bodies.rb#read": "contained: a file that is gone has no bodies, and a method without one is typed Unknown"
+"core/lib/ovallsp/library/gem_reader.rb#summarize": "contained: the gem is then marked as not fully read, and nothing is reported missing from it"
+"core/lib/ovallsp/library/loader.rb#work_through": "contained: the worker has gone, and the gems it did not finish are reported as not read"
+"core/lib/ovallsp/library/loader.rb#work_through[2]": surfaces
+"core/lib/ovallsp/library/signature_collection.rb#directories": "contained: the gems have no signatures here, and a method without one is typed Unknown"
+"core/lib/ovallsp/library/store.rb#load": "contained: an entry that cannot be read is an entry that is not there; the gem is read again"
+"core/lib/ovallsp/library/worker.rb#(toplevel)": surfaces
+"core/lib/ovallsp/local_inferencer.rb#evaluate_action": "contained: the assignments seen so far, which is fewer types and never a different one"
+"core/lib/ovallsp/semantic/method_analyzer.rb#infer_call": "contained: nil falls back to the method's own summary, which is wider"
+"core/lib/ovallsp/semantic/method_analyzer.rb#cached": "contained: Unknown, with a status that says it was cut short"
+"core/lib/ovallsp/semantic/method_analyzer.rb#cached_library_method": "contained: Unknown, for a method too long to follow"
+"core/lib/ovallsp/server.rb#start_library_index": surfaces
+"core/lib/ovallsp/signatures/environment.rb#global_type": "contained: nil reads as 'no signature says', and the caller answers Unknown"
+"core/lib/ovallsp/signatures/environment.rb#declaration_location": "contained: nil reads as 'nowhere to go to', which asserts nothing"
+"core/lib/ovallsp/signatures/environment.rb#aliased_class_name": "contained: nil reads as 'no signature says', and the caller answers Unknown"
+"core/lib/ovallsp/signatures/environment.rb#compute_constant_type": "contained: nil reads as 'no signature says', and the caller answers Unknown"
+"core/lib/ovallsp/signatures/environment.rb#compute_alias": "contained: nil reads as 'no signature says', and the caller answers Unknown"
+"core/lib/ovallsp/signatures/environment.rb#compute_interface_method_names": "contained: nil reads as 'no signature says', and the caller answers Unknown"

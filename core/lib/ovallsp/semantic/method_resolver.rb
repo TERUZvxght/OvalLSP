@@ -62,6 +62,22 @@ module Ovallsp
         hierarchy_index.gem_index = gem_index unless gem_index.nil?
       end
 
+      attr_reader :hierarchy_index
+
+      # A link nothing outside the workspace could have added methods to
+      # unseen -- `Object` and its own ancestors aside, which every class
+      # has and which would otherwise leave nothing to say about any.
+      def own_or_root?(entry, signatures)
+        %w[Object Kernel BasicObject].include?(Index::SymbolId.bare_name(entry.name)) ||
+          gem_index.knows?(entry.name) || !signatures.declared_elsewhere?(entry.name)
+      end
+
+      # What is known of the installed gems: `:none` read, `:loading`,
+      # `:partial` when some could not be found, `:complete`.
+      attr_writer :library_state
+
+      def library_state = @library_state || :none
+
       def gem_index = @hierarchy_index.gem_index
 
       # The ancestor chain a lookup on this receiver walks, as
@@ -80,12 +96,18 @@ module Ovallsp
         nominal = base_nominal(receiver_type)
         return [] unless nominal
 
-        @hierarchy_index.ancestors(nominal.name, singleton: singleton).filter_map do |entry|
+        owners = @hierarchy_index.ancestors(nominal.name, singleton: singleton).filter_map do |entry|
           next unless entry.identified?
 
           [entry.name, entry.declaration_kind(singleton: singleton) == :singleton_method]
         end
+        # A module's own chain ends with it; whatever its methods run on is
+        # an object of some class.
+        singleton || !@hierarchy_index.module?(nominal.name) ? owners : (owners + EVERY_OBJECT).uniq
       end
+
+      EVERY_OBJECT = %w[Object Kernel BasicObject].map { |name| [name, false].freeze }.freeze
+      private_constant :EVERY_OBJECT
 
       # All candidates named `name` reachable from `receiver_type`, in
       # ancestor order, deduplicated by declaring symbol. For a Union
@@ -185,6 +207,9 @@ module Ovallsp
         # all: `PlainClass.nope_y` was reported and `PlainMod.nope_x` was
         # not, on a module whose `def self.` methods this engine knows
         # (`024.106`). Ruby raises `NoMethodError` for both.
+        if library_state == :loading && instance_entries.any? { |e| e.identified? && @workspace_index.library_type?(e.name) }
+          return :gems_not_read_yet
+        end
         return :ancestor_not_identified unless rooted_instance_chain?(type, instance_entries, singleton)
         # A singleton lookup depends on the instance chain too: `include`
         # puts a module there, and `included`/`extended` hooks are how a
@@ -208,6 +233,9 @@ module Ovallsp
         # learning this -- `include Singleton` reported `.instance`
         # missing, `include Sidekiq::Worker` reported `sidekiq_options`.
         return :ancestor_not_declared_anywhere if singleton && !instance_entries.all? { |e| accounted_for?(e, signatures) }
+        return :gems_not_accounted_for unless library_state == :complete ||
+                                              instance_entries.all? { |e| own_or_root?(e, signatures) } ||
+                                              (library_state == :none && !signatures.declared_elsewhere?(type.name))
 
         nil
       end
@@ -276,7 +304,11 @@ module Ovallsp
       # buys no true report for 41 false ones is not a rule to refine.
       # `024.106`'s second half is open again and records what a real
       # completeness proof for a module would have to be.
-      def rooted_instance_chain?(type, instance_entries, _singleton)
+      def rooted_instance_chain?(type, instance_entries, singleton)
+        # A module's own chain ends at itself, and what may be called on
+        # the module object is what `Module` has.
+        return true if singleton && @hierarchy_index.module?(type.name)
+
         # `#identified?` first: an edge nobody resolved is certainly not
         # `::BasicObject`, and asking it for a name now raises rather
         # than answering `nil`. This reader was the third one holding
@@ -356,6 +388,12 @@ module Ovallsp
         @workspace_index.open_surface?(entry.name, singleton: entry.origin == :extend ? false : singleton)
       end
 
+      # Whether an ancestor's own source leaves open what it answers.
+      def unreadable?(entry, singleton)
+        !entry.identified? || declares_method_missing?(entry, singleton) || open_surface?(entry, singleton)
+      end
+      public :unreadable?
+
       # **Which side of a link this chain actually reaches**, asked in one
       # place because three review rounds in a row found one of its two
       # readers hand-rolling it and getting it wrong. `extend M` puts M's
@@ -388,14 +426,15 @@ module Ovallsp
       # Every distinct method name starting with `prefix` reachable from
       # `receiver_type`, across its full ancestor chain, respecting
       # visibility. Conditional (Union, not-on-every-member) names sort
-      # after unconditional ones.
-      def complete(receiver_type:, prefix:, context: {}, limit: 50)
+      # after unconditional ones. All of them: a list cut short is one the
+      # editor filters as if it were whole.
+      def complete(receiver_type:, prefix:, context: {})
         receiver_type, context = normalize_class_receiver(receiver_type, context)
         types = nominal_members(receiver_type)
         return [] if types.empty?
 
         per_type_names = types.map { |type| names_for_type(type, prefix, context) }
-        merge_names(per_type_names).first(limit)
+        merge_names(per_type_names)
       end
 
       private
@@ -600,13 +639,13 @@ module Ovallsp
       KEYWORD_PARAMETER_KINDS = %i[keyword keyword_optional].freeze
 
       def extract_parameters(declaration)
-        return [] unless declaration
+        return nil unless declaration
 
-        Array(declaration.parameters).filter_map do |parameter|
-          next unless OFFERABLE_PARAMETER_KINDS.include?(parameter.kind)
+        named, others = Array(declaration.parameters).partition { |parameter| OFFERABLE_PARAMETER_KINDS.include?(parameter.kind) }
+        # `*args` alone: it takes something, and nothing says what.
+        return :unknown_arity if named.empty? && others.any? { |parameter| parameter.kind != :block }
 
-          [parameter.name, KEYWORD_PARAMETER_KINDS.include?(parameter.kind)]
-        end
+        named.map { |parameter| [parameter.name, KEYWORD_PARAMETER_KINDS.include?(parameter.kind)] }
       end
 
       def names_for_type(nominal, prefix, context)
@@ -617,6 +656,7 @@ module Ovallsp
         seen = {}
         entries.each do |entry|
           next unless entry.identified?
+          next if context[:workspace_only] && @workspace_index.library_type?(entry.name)
 
           kind = symbol_kind_for(entry, singleton)
           method_names_for_owner(entry.name, kind).each do |name|
@@ -704,25 +744,19 @@ module Ovallsp
 
       def merge_names(per_type_names)
         total = per_type_names.size
+        counts = Hash.new(0)
         by_name = {}
         per_type_names.each do |list|
           list.each do |item|
             name = item.respond_to?(:name) ? item.name : (item.is_a?(Hash) ? item[:name] : item)
             params = item.respond_to?(:parameters) ? item.parameters : (item.is_a?(Hash) ? item[:parameters] : [])
-            by_name[name] ||= { name: name, parameters: params || [] }
+            counts[name] += 1
+            by_name[name] ||= { name: name, parameters: params }
           end
         end
 
-        by_name.keys.map do |name|
-          info = by_name[name]
-          count = per_type_names.count do |list|
-            list.any? { |item| (item.respond_to?(:name) ? item.name : (item.is_a?(Hash) ? item[:name] : item)) == name }
-          end
-          {
-            name: name,
-            conditional: count < total,
-            parameters: info[:parameters]
-          }
+        by_name.map do |name, info|
+          { name: name, conditional: counts[name] < total, parameters: info[:parameters] }
         end.sort_by { |result| [result[:conditional] ? 1 : 0, result[:name]] }
       end
     end

@@ -262,6 +262,28 @@ jobs:
             end
           '
 
+  # A Ruby 3.4 with nothing installed has these versions, and a server that
+  # starts on them and reads nothing looks like one with nothing to say. The
+  # excluded file derives a list from the signatures of current RBS.
+  oldest-gems:
+    name: Core Server (the oldest gems it runs on)
+    runs-on: ubuntu-latest
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/core/gemfiles/oldest.gemfile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+
+      - name: Run the unit suite
+        working-directory: core
+        run: >-
+          bundle exec rspec -Ilib spec/ovallsp
+          --exclude-pattern "spec/ovallsp/{observation/**/*,diagnostics/object_signature_gap}_spec.rb"
+
   vscode:
     name: VS Code extension (TypeScript)
     runs-on: ubuntu-latest

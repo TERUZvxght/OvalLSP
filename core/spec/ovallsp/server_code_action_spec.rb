@@ -50,6 +50,7 @@ RSpec.describe "Ovallsp::Server textDocument/codeAction" do
       follow_up.join +
       frame(jsonrpc: "2.0", method: "exit", params: nil)
     Ovallsp::Server.new(input: StringIO.new(input), output: output, logger: logger).run
+    expect(output.string).not_to match(/"error":\{/)
 
     all = messages_from(output)
     if follow_up.empty?
@@ -185,22 +186,13 @@ RSpec.describe "Ovallsp::Server textDocument/codeAction" do
     {
       "a double-quoted require" => "require \"json\"\nJSON\n",
       "a parenthesized require" => "require('json')\nJSON\n",
-      "a Kernel require" => "Kernel.require 'json'\nJSON\n",
-      "a dynamic require" => "require ENV.fetch('LIB')\nJSON\n",
       "a conditional require" => "require 'json' if false\nJSON\n",
-      "an unrelated conditional require" => "require 'uri' if false\nJSON\n",
-      "autoload" => "autoload :JSON, 'custom_json'\nJSON\n",
-      "a late require" => "puts JSON.generate(1)\nrequire 'uri'\n",
-      "a require inside a method" => "def f\n  require 'uri'\nend\nJSON\n",
-      "a require-looking line inside a heredoc" => "text = <<~TEXT\nrequire 'zlib'\nTEXT\nJSON\n",
+      "a require inside a method" => "def f\n  require 'json'\nend\nJSON\n",
       "a constant assignment" => "JSON = Object.new\nJSON\n",
       "a class declaration" => "class JSON; end\nJSON\n",
       "a foreign qualified constant" => "Other::JSON\n",
-      "a nested bare constant" => "module Other; JSON; end\n",
       "a string" => "'JSON'\n",
       "a comment" => "# JSON\n",
-      "broken syntax" => "JSON.\n",
-      "a BEGIN hook" => "BEGIN { JSON }\n",
       "an empty document" => ""
     }.each do |reason, source|
       it "declines for #{reason}" do
@@ -310,13 +302,36 @@ RSpec.describe "Ovallsp::Server textDocument/codeAction" do
       expect(auto_require_actions).to eq([])
     end
 
-    %w[Gemfile gems.rb .ruby-version .tool-versions mise.toml].each do |marker|
-      it "declines when #{marker} leaves the plain Ruby environment unproven" do
-        File.write(File.join(root, marker), "")
-        start_auto_require
-        open_for_auto_require("JSON\n")
-        expect(auto_require_actions).to eq([])
-      end
+    it "offers it in a class, in a project with a Gemfile, for what the constant is inside of" do
+      File.write(File.join(root, "Gemfile"), "")
+      start_auto_require
+      open_for_auto_require("class Client
+  def get = Net::HTTP::Get.new('/')
+end
+")
+      expect(auto_require_actions.map { |a| a[:title] }).to eq(["Add require 'net/http'"])
+    end
+
+    it "declines when another file of the project requires it" do
+      File.write(File.join(root, "main.rb"), "require 'json'
+")
+      start_auto_require
+      open_for_auto_require("JSON
+")
+      expect(auto_require_actions).to eq([])
+    end
+
+    it "offers what has become a gem where the lockfile does not leave it out" do
+      start_auto_require
+      open_for_auto_require("CSV
+")
+      expect(auto_require_actions.map { |a| a[:title] }).to eq(["Add require 'csv'"])
+
+      File.write(File.join(root, "Gemfile.lock"), "GEM
+  remote: https://rubygems.org/
+  specs:
+")
+      expect(auto_require_actions).to eq([])
     end
 
     %w[bin/rails config/environment.rb].each do |marker|

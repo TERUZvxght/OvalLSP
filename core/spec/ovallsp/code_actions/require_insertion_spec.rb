@@ -27,7 +27,7 @@ RSpec.describe Ovallsp::CodeActions::RequireInsertion do
 
   it "inserts after the magic comments when there is no shebang" do
     source = "# frozen_string_literal: true\n\nmodule Foo\nend\n"
-    expect(build(source, "json")).to eq(insertion_at(1, %(require "json"\n)))
+    expect(build(source, "json")).to eq(insertion_at(2, %(require "json"\n\n)))
   end
 
   it "inserts after a shebang followed by magic comments" do
@@ -75,15 +75,7 @@ RSpec.describe Ovallsp::CodeActions::RequireInsertion do
 
   it "matches CRLF line endings in the inserted text" do
     source = "# frozen_string_literal: true\r\n\r\nmodule Foo\r\nend\r\n"
-    expect(build(source, "json")).to eq(insertion_at(1, %(require "json"\r\n)))
-  end
-
-  it "returns nil when the require already exists with double quotes" do
-    expect(build(%(require "json"\n), "json")).to be_nil
-  end
-
-  it "returns nil when the require already exists with single quotes" do
-    expect(build("require 'json'\n", "json")).to be_nil
+    expect(build(source, "json")).to eq(insertion_at(2, %(require "json"\r\n\r\n)))
   end
 
   it "does not count a require of a different path or a require_relative as a duplicate" do
@@ -111,8 +103,12 @@ RSpec.describe Ovallsp::CodeActions::RequireInsertion do
     expect(prefix.encode("UTF-8") + edit[:new_text]).to eq(source + %(\nrequire "json"))
   end
 
-  it "returns nil for a blank require path" do
-    expect(build("module Foo\nend\n", "")).to be_nil
-    expect(build("module Foo\nend\n", nil)).to be_nil
+  it "leaves alone a require that shares its line with code, or comes after some" do
+    expect(build("require 'uri'; puts 1\n", "zlib")).to eq(insertion_at(0, %(require "zlib"\n)))
+    expect(build("puts 1\nrequire 'uri'\n", "json")).to eq(insertion_at(0, %(require "json"\n)))
+  end
+
+  it "does not take text in a heredoc for a require" do
+    expect(build("text = <<~TEXT\nrequire 'zlib'\nTEXT\n", "json")).to eq(insertion_at(0, %(require "json"\n)))
   end
 end

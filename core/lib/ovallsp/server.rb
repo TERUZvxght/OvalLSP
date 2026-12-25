@@ -25,6 +25,9 @@ require_relative "semantic/query_service"
 require_relative "semantic/reference_index"
 require_relative "semantic/reference_resolver"
 require_relative "diagnostics/engine"
+require_relative "code_actions/closest"
+require_relative "code_actions/method_definition"
+require_relative "code_actions/missing_require"
 require_relative "code_actions/require_insertion"
 require_relative "rename/planner"
 require_relative "signatures/environment"
@@ -110,6 +113,9 @@ module Ovallsp
       @ancestry_question_worker = nil
       @file_summaries = {}
       @index_mutation_mutex = Mutex.new
+      @gem_signature_paths = []
+      @library = Library::Session.new(analysis: @analysis, mutex: @index_mutation_mutex, logger: @logger,
+                                      cache_root: cache_root)
       @shutdown_received = false
       @query_service = Semantic::QueryService.new(
         local_inferencer: @local_inferencer, method_resolver: @method_resolver, model_registry: @model_registry,
@@ -128,8 +134,10 @@ module Ovallsp
         open_in_buffer: ->(uri) { !@document_store.fetch(uri: uri).nil? },
         logger: @logger
       )
+      @constant_names = Features::ConstantNames.new(workspace_index: @workspace_index, hierarchy_index: @hierarchy_index,
+                                                    signatures: @signatures)
       @prefix_completion = Semantic::PrefixCompletion.new(
-        query_service: @query_service, workspace_index: @workspace_index
+        query_service: @query_service, workspace_index: @workspace_index, constant_names: @constant_names
       )
       @reference_index = Semantic::ReferenceIndex.new
       @reference_state_mutex = Mutex.new
@@ -361,11 +369,15 @@ module Ovallsp
       case method
       when "initialize"
         adopt_client_workspace_root(message[:params])
+        @markdown_hover = Array(message.dig(:params, :capabilities, :textDocument, :hover, :contentFormat)).include?("markdown")
+        @markdown_documentation = Array(message.dig(:params, :capabilities, :textDocument, :completion, :completionItem,
+                                                    :documentationFormat)).include?("markdown")
         @versioned_document_edits = message.dig(:params, :capabilities, :workspace, :workspaceEdit, :documentChanges) == true
         @publish_state_mutex.synchronize do
           @diagnostics_configuration = diagnostics_configuration_from(message[:params])
         end
         @observation_test_command = observation_test_command_from(message[:params])
+        @library.gem_homes = gem_homes_from(message[:params])
         # Kept, not merely consulted. Until 0.2.5 trust was read out of
         # these params at `maybe_start_agent` and nowhere else, so every
         # other request that reaches code execution had to be trusted to
@@ -375,6 +387,7 @@ module Ovallsp
         @workspace_trusted = workspace_trusted?(message[:params])
         respond(id, initialize_result)
         start_cold_index
+        start_library_index
         maybe_start_agent
       when "initialized"
         # no-op: nothing to do yet at this task's scope.
@@ -426,6 +439,20 @@ module Ovallsp
         respond(id, with_index_snapshot { inlay_hint_result(message[:params]) })
       when "textDocument/typeDefinition"
         respond(id, with_index_snapshot { type_definition_result(message[:params]) })
+      when "textDocument/onTypeFormatting"
+        respond(id, on_type_formatting_result(message[:params]))
+      when "textDocument/implementation"
+        respond(id, with_index_snapshot { implementation_result(message[:params]) })
+      when "textDocument/prepareTypeHierarchy"
+        respond(id, with_index_snapshot { prepare_type_hierarchy_result(message[:params]) })
+      when "typeHierarchy/supertypes"
+        respond(id, with_index_snapshot { type_hierarchy.supertypes(message.dig(:params, :item, :data, :name)) })
+      when "typeHierarchy/subtypes"
+        respond(id, with_index_snapshot { type_hierarchy.subtypes(message.dig(:params, :item, :data, :name)) })
+      when "textDocument/foldingRange"
+        respond(id, folding_range_result(message[:params]))
+      when "textDocument/selectionRange"
+        respond(id, selection_range_result(message[:params]))
       when "textDocument/prepareCallHierarchy"
         respond(id, with_index_snapshot { prepare_call_hierarchy_result(message[:params]) })
       when "callHierarchy/incomingCalls"
@@ -519,8 +546,13 @@ module Ovallsp
       # #reindex_from_disk's own replace_file call, or that call would see
       # a still-buffer-sourced existing entry and be silently rejected as
       # stale (docs/design/tasks/008.6-agent-and-index-hardening.md).
-      @index_mutation_mutex.synchronize { remove_index_contribution(uri) }
+      from_a_gem = @library.include?(uri)
+      @index_mutation_mutex.synchronize do
+        remove_index_contribution(uri)
+        @library.restore(uri)
+      end
       clear_findings(uri)
+      return if from_a_gem
 
       path = UriUtil.to_path(uri)
       publish_workspace_diagnostics_later(uri) if path && File.file?(path) && reindex_from_disk(uri)
@@ -567,6 +599,7 @@ module Ovallsp
     end
 
     def drain_settled_analyses
+      index_required_gems
       pending = @settled_analysis_mutex.synchronize do
         taken = @pending_analysis.to_a
         @pending_analysis.clear
@@ -582,6 +615,8 @@ module Ovallsp
     end
 
     def publish_diagnostics(document)
+      return if @library.include?(document.uri)
+
       # Whether there is a running application to ask has to be known
       # *before* the check runs, not after: a receiver it cannot judge
       # statically is one it must defer on rather than guess about, and
@@ -590,7 +625,7 @@ module Ovallsp
       ensure_gem_index
       configuration = @publish_state_mutex.synchronize { @diagnostics_configuration }
       findings = with_index_snapshot do
-        context = diagnostics_semantic_context.with(assigned_ivars: assigned_ivars_for(document.uri, document))
+        context = diagnostics_semantic_context.with(assigned_ivars: assigned_ivars_for(document.uri, document), given: certainly_given(document.uri))
         @diagnostics_engine.analyze(document: document, semantic_context: context, configuration: configuration)
       end
       # A call the caret is still inside is not a call the user wrote --
@@ -823,7 +858,7 @@ module Ovallsp
       ensure_gem_index
       configuration = @publish_state_mutex.synchronize { @diagnostics_configuration }
       with_index_snapshot do
-        context = diagnostics_semantic_context.with(assigned_ivars: assigned_ivars_for(document.uri, document))
+        context = diagnostics_semantic_context.with(assigned_ivars: assigned_ivars_for(document.uri, document), given: certainly_given(document.uri))
         # **The generation travels with the findings, and not inside
         # them.** An empty result -- "this file is clean now" -- carries
         # no `Finding#generation` to be dated by, and it is the answer a
@@ -1308,6 +1343,14 @@ module Ovallsp
 
     DEFAULT_OBSERVATION_TEST_COMMAND = %w[bundle exec rspec].freeze
 
+    # The project may be on another Ruby than the one running this, and its
+    # gems are where that one keeps them.
+    def gem_homes_from(params)
+      options = params.is_a?(Hash) && params[:initializationOptions]
+      paths = options.is_a?(Hash) ? Array(options[:gemPaths]).grep(String).select { |path| File.absolute_path?(path) } : []
+      paths.empty? ? Gem.path : paths
+    end
+
     def observation_test_command_from(params)
       options = params && params[:initializationOptions]
       command = options.is_a?(Hash) ? options[:observationTestCommand] : nil
@@ -1519,6 +1562,67 @@ module Ovallsp
       @method_summary_store.invalidate(symbol_ids) unless symbol_ids.empty?
     end
 
+    # A summary names the methods it leaned on, and that is not everything
+    # it leaned on: a method that did not exist yet, a constant, a class's
+    # superclass, an instance variable another method now assigns. When one
+    # of those changes, everything the workspace's methods were found to
+    # answer is asked again.
+    def invalidate_summaries_for(before, after, reshaped)
+      return @method_summary_store.clear_workspace if reshaped || variable_writes(before) != variable_writes(after)
+
+      invalidate_method_summaries(before)
+    end
+
+    def variable_writes(declarations)
+      declarations.filter_map { |d| d.body_source if d.body_source&.include?("@") }
+    end
+
+    # The installed gems, read and indexed behind everything else: what
+    # makes `params`, a superclass's methods and a jump into a gem work
+    # with no Rails application running.
+    def start_library_index(requires: nil)
+      root = @workspace_root
+      return index_required_gems if requires.nil? && !Library::Session.locked?(root)
+
+      @background_tasks.track_thread(Thread.new do
+        changed = @library.load(root, requires: requires)
+        republish_open_diagnostics if read_gem_signatures || changed
+      rescue StandardError => e
+        @logger.error("failed to index installed gems: #{e.class}: #{e.message}")
+      end)
+    end
+
+    def read_gem_signatures
+      return false if gem_signature_paths == @gem_signature_paths
+
+      @index_mutation_mutex.synchronize do
+        @gem_signature_paths = gem_signature_paths
+        reload_signatures
+      end
+      true
+    end
+
+    def gem_signature_paths = @library.signature_paths(@signatures.stdlib_library_names)
+
+    # A workspace with no lockfile uses the gems its files require, which is
+    # known once every file has been read and changes as they are edited.
+    def index_required_gems
+      generation = @workspace_index.generation
+      return if !@cold_index_complete || @requires_read_at == generation || Library::Session.locked?(@workspace_root)
+
+      @requires_read_at = generation
+      required = @index_mutation_mutex.synchronize { required_features }
+      return if required == @required_features
+
+      start_library_index(requires: @required_features = required)
+    end
+
+    def required_features
+      # The runner loads RSpec for a spec, which therefore never does.
+      specs = @file_summaries.each_key.any? { |uri| uri.end_with?("_spec.rb") }
+      @file_summaries.each_value.flat_map(&:requires).concat(specs ? ["rspec"] : []).uniq.sort
+    end
+
     # Cold Index (docs/design/tasks/008.5-runtime-and-index-corrections.md):
     # indexes the workspace from disk after initialize, so files nobody
     # has opened yet (a controller behind a view opened first, a model
@@ -1558,6 +1662,7 @@ module Ovallsp
                             @cold_index_complete = result.complete
                             mark_reference_index_dirty
                           end
+                          refresh_source_models
                           # Now, not earlier: a file analyzed before the
                           # rest of the workspace is indexed resolves
                           # against a half-built index and reports
@@ -1571,6 +1676,7 @@ module Ovallsp
                           # working code. The bootstrap starts the pass
                           # itself when it settles, ready or not.
                           start_workspace_diagnostics unless @agent_bootstrap_pending
+                          index_required_gems
                         }).run
       rescue StandardError => e
         logger.error("cold index failed: #{e.class}: #{e.message}")
@@ -1608,9 +1714,9 @@ module Ovallsp
 
         @hierarchy_index.replace_file(summary)
         @file_summaries[summary.uri] = summary
-        invalidate_method_summaries(previous_declarations)
         declarations_changed = dependable_shape(previous_declarations, previous_summary) !=
                                dependable_shape(summary.declarations, summary)
+        invalidate_summaries_for(previous_declarations, summary.declarations, declarations_changed)
         @generated_method_index.replace_file(uri: summary.uri, facts: summary.generated_method_facts)
         mark_reference_index_dirty
         true
@@ -1783,6 +1889,11 @@ module Ovallsp
       mark_reference_index_dirty
     end
 
+    def cache_root
+      xdg = ENV["XDG_CACHE_HOME"]
+      File.join(xdg.nil? || xdg.empty? ? File.join(Dir.home, ".cache") : xdg, "ovallsp")
+    end
+
     # Task 021: one persistent, on-disk FileSummary cache per distinct
     # (schema, Ruby, Prism, workspace, Gemfile.lock, RBS, settings)
     # combination -- see Cache::Key's own docs for why folding all of
@@ -1792,12 +1903,10 @@ module Ovallsp
     # workspace itself) survives a workspace being deleted and
     # recreated, and never needs its own .gitignore entry.
     def build_cache_store
-      root = ENV["XDG_CACHE_HOME"].then { |xdg| xdg && !xdg.empty? ? xdg : File.join(Dir.home, ".cache") }
       digest = Cache::Key.workspace_digest(
         workspace_root: @workspace_root, gemfile_lock_digest: gemfile_lock_digest, rbs_digest: rbs_digest,
         settings_digest: nil
       )
-      cache_root = File.join(root, "ovallsp")
       # `<root>/<workspace>/<generation>`: pruning has to be able to tell
       # this project's abandoned generations from *another project's live
       # cache*, and a flat root cannot -- every workspace was a sibling of
@@ -1893,7 +2002,7 @@ module Ovallsp
       # previous signature set stay in use. It also has to count on its
       # own: a project can have a lockfile and no sig/ directory at all,
       # which otherwise fingerprints as "no signatures".
-      lockfile = File.join(@workspace_root, "rbs_collection.lock.yaml")
+      lockfile = File.join(@workspace_root, Library::SignatureCollection::LOCKFILE)
       candidates << lockfile if File.file?(lockfile)
       candidates = candidates.uniq.sort
       return nil if candidates.empty?
@@ -1916,7 +2025,7 @@ module Ovallsp
     # of the editor's root both leave the environment readable and
     # empty rather than raising.
     def load_signatures_into(env)
-      env.load(workspace_root: @workspace_root)
+      env.load(workspace_root: @workspace_root, bundle_context: @gem_signature_paths)
       env
     rescue StandardError => e
       @logger.error("failed to load RBS signatures: #{e.class}: #{e.message}")
@@ -2213,7 +2322,27 @@ module Ovallsp
     # a document whose extraction state differs from the one being
     # queried.
     def view_initial_env(uri)
-      erb_view?(uri) ? ivars_for_view(uri) : {}
+      return {} unless erb_view?(uri)
+
+      partial_locals.environment_of(uri) || ivars_for_view(uri)
+    end
+
+    # What of that a report may rest on: a view another controller draws
+    # too is given whatever that one assigns.
+    def certainly_given(uri)
+      return {} unless erb_view?(uri)
+
+      partial_locals.certain_of(uri) || controller_ivars.sole_ivars_for_view(uri) { |view, controller| partial_locals.drawn_elsewhere?(view, controller) }
+    end
+
+    def partial_locals
+      @partial_locals ||= Views::PartialLocals.new(
+        workspace_index: @workspace_index, local_inferencer: @local_inferencer, environment: method(:view_initial_env),
+        read: lambda do |uri, raw: false|
+          document = @document_store.fetch(uri: uri) || load_document_from_disk(uri)
+          raw ? document : analyzable_document(document)
+        end
+      )
     end
 
     # Task 013's QueryContext, actually constructed and consulted (a
@@ -2248,7 +2377,7 @@ module Ovallsp
     # 395 lines that never touched the protocol, which is what this class
     # is for (`024.63`, `048`).
     def assigned_ivars_for(uri, view_document = nil)
-      controller_ivars.assigned_ivars_for(uri, view_document)
+      controller_ivars.assigned_ivars_for(uri, view_document) { |view, controller| partial_locals.drawn_elsewhere?(view, controller) }
     end
 
     def ivars_for_view(view_uri)
@@ -2280,6 +2409,9 @@ module Ovallsp
       return [] unless document
 
       position = params.fetch(:position)
+      found = syntactic_definitions(document, position)
+      return found if found
+
       word = word_at_position(document, position)
       return [] unless word
 
@@ -2306,6 +2438,69 @@ module Ovallsp
 
       lexical = @workspace_index.find_by_simple_name(word).map { |match| { uri: match[:uri], range: match[:range] } }
       (lexical + route_helper_definitions(word)).uniq
+    end
+
+    # What the syntax tree says the cursor is on: a variable, a constant,
+    # `super`, a symbol or a file name, and any call whose receiver has a
+    # type.
+    def syntactic_definitions(document, position)
+      Features::Definition.new(
+        document: document,
+        analysis: @local_inferencer.analysis_of(document, view_initial_env(document.uri)),
+        context: @analysis.semantic_context(route_registry: @route_registry),
+        query_service: @query_service, files: source_files,
+        variables: ->(owner, singleton, name) { variable_assignments(document, owner, singleton, name) }
+      ).locations(position)
+    rescue StandardError => e
+      @logger.error("failed to find a definition in #{document.uri}: #{e.class}: #{e.message}")
+      nil
+    end
+
+    def source_files = Features::SourceFiles.new(root: @workspace_root, gem_paths: @library.gem_paths)
+
+    # Where the class assigns the variable: this file first, then the rest
+    # of the class and what it inherits. A view reads its controller's.
+    def variable_assignments(document, owner, singleton, name)
+      if erb_view?(document.uri)
+        owners, summaries = controller_ivars.assigning_classes(document.uri)
+        singleton = nil
+      else
+        owners = owner ? @hierarchy_index.ancestors(owner).filter_map(&:name_or_nil) : []
+        summaries = [@file_summaries[document.uri]].compact
+      end
+      owners = owners.map { |found| Index::SymbolId.qualify_owner(found) } << owner
+      found = assignments_in(summaries, owners, singleton, name)
+      return found unless found.empty? && !erb_view?(document.uri)
+
+      assignments_in(@file_summaries.values, owners, singleton, name)
+    end
+
+    # The variables that what a class is built from assigns, in whichever
+    # files.
+    def inherited_variables(document, position)
+      return [] if erb_view?(document.uri)
+
+      root = @local_inferencer.analysis_of(document, {}).root
+      path = Features::SyntaxPath.new(root, document.position_to_byte_offset(position))
+      owner = path.nesting.first or return []
+
+      owners = @hierarchy_index.ancestors(owner).filter_map(&:name_or_nil).map { |name| Index::SymbolId.qualify_owner(name) }
+      @file_summaries.each_value.flat_map(&:reference_candidates).filter_map do |found|
+        next unless %i[ivar cvar].include?(found.kind) && found.write && owners.include?(found.owner)
+
+        found.name if found.kind == :cvar || found.singleton == path.singleton?
+      end.uniq
+    end
+
+    def assignments_in(summaries, owners, singleton, name)
+      summaries.flat_map do |summary|
+        summary.reference_candidates.filter_map do |candidate|
+          next unless candidate.name == name && candidate.write && owners.include?(candidate.owner)
+          next unless candidate.kind == :cvar || singleton.nil? || candidate.singleton == singleton
+
+          { uri: summary.uri, range: candidate.location }
+        end
+      end
     end
 
     # A call with no receiver is a call on the enclosing `self`, and that
@@ -2402,7 +2597,6 @@ module Ovallsp
       @reference_index.references(symbol_id, minimum_confidence: :high).map { |r| { uri: r.uri, range: r.location } }
     end
 
-
     # `textDocument/documentHighlight` -- the occurrences of the symbol
     # under the cursor, **in this file only**.
     #
@@ -2485,7 +2679,6 @@ module Ovallsp
       end
     end
 
-
     # **The pre-filter only has to stop being narrower than the
     # resolver**, which decides afterwards -- so where the symbol's name
     # and the candidate's spelling are two different things, both are
@@ -2516,6 +2709,62 @@ module Ovallsp
       return 1 if candidate.write.nil?
 
       candidate.write ? 3 : 2
+    end
+
+    def type_hierarchy
+      @type_hierarchy ||= Features::TypeHierarchy.new(workspace_index: @workspace_index, hierarchy_index: @hierarchy_index,
+                                                      signatures: @signatures)
+    end
+
+    def symbol_at(params)
+      uri = params.fetch(:textDocument).fetch(:uri)
+      document = analyzable_document(@document_store.fetch(uri: uri))
+      summary = @file_summaries[uri]
+      return nil unless document && summary
+
+      symbol_id_and_range_at(document, summary, uri, params.fetch(:position)).first
+    end
+
+    def implementation_result(params)
+      symbol = symbol_at(params)
+      symbol ? type_hierarchy.implementations(symbol) : []
+    end
+
+    # On a class, that class; anywhere else in one, the class it is in.
+    def prepare_type_hierarchy_result(params)
+      symbol = symbol_at(params)
+      name = symbol&.name if Features::TypeHierarchy::ICONS.key?(symbol&.kind)
+      name ||= type_named_at(params)
+      item = name && type_hierarchy.item(name)
+      item && [item]
+    end
+
+    def type_named_at(params)
+      document = analyzable_document(@document_store.fetch(uri: params.fetch(:textDocument).fetch(:uri))) or return nil
+
+      nesting_at(document, params.fetch(:position)).first
+    end
+
+    def on_type_formatting_result(params)
+      document = @document_store.fetch(uri: params.fetch(:textDocument).fetch(:uri))
+      return [] if document.nil? || erb_view?(document.uri)
+
+      [Features::BlockEnd.edit(document.text, params.fetch(:position).fetch(:line))].compact
+    end
+
+    # A template's folds are its markup's: null leaves the editor its own.
+    def folding_range_result(params)
+      document = @document_store.fetch(uri: params.fetch(:textDocument).fetch(:uri))
+      Features::Ranges.folds(document.text) if document && !erb_view?(document.uri)
+    end
+
+    def selection_range_result(params)
+      document = analyzable_document(@document_store.fetch(uri: params.fetch(:textDocument).fetch(:uri)))
+      return nil if document.nil? || erb_view?(document.uri)
+
+      root = Prism.parse(document.text).value
+      lines = document.text.lines
+      params.fetch(:positions).map { |position| Features::Ranges.selection(root, document.position_to_byte_offset(position), lines) }
     end
 
     # `textDocument/prepareCallHierarchy` and its two follow-ups.
@@ -2624,10 +2873,12 @@ module Ovallsp
         candidate.kind == :method_call &&
           enclosing_callable(uri, candidate.location)&.symbol_id == symbol_id
       end
-      return [] if inside.empty?
+      hidden = hidden_calls(document, declaration, symbol_id)
+      return [] if inside.empty? && hidden.empty?
 
       resolved = @reference_resolver.resolve(document, inside, uri: uri, generation: @reference_index.generation)
       grouped = Hash.new { |h, k| h[k] = [] }
+      hidden.each { |callee_id, range| grouped[callee_id] << range }
       resolved.each do |r|
         # **A `:method_call` candidate does not only resolve to a method
         # kind.** The comment that stood here said it did, and
@@ -2652,6 +2903,18 @@ module Ovallsp
         { to: call_hierarchy_item(callee_id, target.first, target.last.location, target.last.name_location),
           fromRanges: ranges }
       end
+    end
+
+    def hidden_calls(document, declaration, symbol_id)
+      analysis = @local_inferencer.analysis_of(document, view_initial_env(document.uri))
+      place = declaration.name_location || declaration.location
+      node = Features::SyntaxPath.new(analysis.root, document.position_to_byte_offset(place[:start])).innermost(Prism::DefNode)
+      return [] unless node
+
+      lines = document.text.lines
+      Features::HiddenCalls.in(node, owner: symbol_id.owner, singleton: symbol_id.kind == :singleton_method, analysis: analysis,
+                                     method_resolver: @method_resolver, hierarchy_index: @hierarchy_index)
+                           .map { |callee_id, location| [callee_id, Index::SourceLocation.to_range(location, lines)] }
     end
 
     # The protocol hands the item back verbatim, so the symbol travels in
@@ -2712,7 +2975,6 @@ module Ovallsp
       after_start && before_end
     end
 
-
     # `textDocument/typeDefinition` -- the class an expression evaluates to.
     #
     # 0.3.0, and `045` calls it "cheap given `explainType` already resolves
@@ -2768,6 +3030,8 @@ module Ovallsp
     end
 
     # A type after each assignment, and only where the engine has one.
+    LONGEST_TYPE_HINT = 60
+
     def local_type_hints(document, summary, uri, range)
       writes = summary.reference_candidates.select do |candidate|
         candidate.kind == :local_variable && candidate.write && position_in?(range, candidate.location[:end])
@@ -2775,9 +3039,10 @@ module Ovallsp
 
       writes.filter_map do |candidate|
         type = @query_service.type_at(document, candidate.location[:end], initial_env: view_initial_env(uri))
-        next unless type.is_a?(Types::Nominal)
+        label = Types.uncertain?(type) || type == Types::NIL ? "" : Types.display(type)
+        next if label.empty? || label.length > LONGEST_TYPE_HINT
 
-        { position: candidate.location[:end], label: ": #{Index::SymbolId.bare_name(type.name.to_s)}",
+        { position: candidate.location[:end], label: ": #{label}",
           paddingLeft: false, paddingRight: true }
       end
     end
@@ -2852,10 +3117,10 @@ module Ovallsp
       resolved = @reference_resolver.resolve(document, calls, uri: uri, generation: @reference_index.generation)
       by_location = resolved.to_h { |reference| [reference.location, reference] }
       calls.flat_map do |candidate|
-        reference = by_location[candidate.location]
-        next [] unless reference
+        callee = candidate.name == "new" ? constructor_of(document, candidate) : by_location[candidate.location]&.symbol_id
+        next [] unless callee
 
-        parameters = positionally_mappable_parameters(parameters_of(reference.symbol_id))
+        parameters = positionally_mappable_parameters(parameters_of(callee))
         next [] if parameters.empty?
 
         Array(candidate.arguments[:positional_locations]).each_with_index.filter_map do |location, i|
@@ -2932,11 +3197,23 @@ module Ovallsp
     end
 
     def parameters_of(symbol_id)
-      @file_summaries.each_value do |summary|
-        found = summary.declarations.find { |d| d.symbol_id == symbol_id }
-        return Array(found.parameters) if found
+      _, found = @workspace_index.declarations_with_uri(symbol_id).first
+      found ? Array(found.parameters) : []
+    end
+
+    # The `initialize` that `Widget.new` runs, or a `new` of its own.
+    def constructor_of(document, candidate)
+      receiver = @reference_resolver.receiver_type_for(document, candidate)
+      made = receiver && Types.class_object?(receiver) ? receiver.type_arg : receiver
+      # A constant in front of `new` is read as the class it names.
+      return nil if made.nil? || (candidate.receiver.is_a?(Hash) && made.equal?(receiver))
+
+      [[Types.class_object(made), "new"], [made, "initialize"]].each do |type, name|
+        found = @method_resolver.resolve(receiver_type: type, name: name, context: { implicit_self: true })
+                                .reject { |match| match.declarations.empty? }.min_by(&:lookup_rank)
+        return found.symbol_id if found
       end
-      []
+      nil
     end
 
     # Diagnostic fixes plus explicit stdlib imports (Task 064, ADR-0007).
@@ -2953,8 +3230,10 @@ module Ovallsp
         next [] unless diagnostic[:source] == DIAGNOSTIC_SOURCE
 
         case diagnostic[:code]
-        when "unknown-method" then define_method_action(document, summary, uri, diagnostic)
-        when "unknown-route-helper" then route_helper_action(document, uri, diagnostic)
+        when "unknown-method"
+          similar_method_action(document, summary, uri, diagnostic) + define_method_action(document, summary, uri, diagnostic)
+        when "unresolved-constant" then similar_constant_action(document, summary, uri, diagnostic)
+        when "unknown-route-helper" then route_helper_action(document, summary, uri, diagnostic)
         when "argument-count" then surplus_argument_action(document, summary, uri, diagnostic)
         else []
         end
@@ -2962,14 +3241,13 @@ module Ovallsp
       actions + auto_require_actions(document, summary, params)
     end
 
-    AUTO_REQUIRE_PATHS = { "JSON" => "json", "URI" => "uri", "Pathname" => "pathname" }.freeze
-    private_constant :AUTO_REQUIRE_PATHS
-
+    # `require "json"` for a constant of the standard library that no file of
+    # the project requires. A Rails application has loaded most of them.
     def auto_require_actions(document, summary, params)
       return [] unless @versioned_document_edits && @cold_index_complete && !@cold_indexing
       return [] unless document.language_id == "ruby" && !erb_view?(document.uri) && document.version.is_a?(Integer)
       return [] unless summary.buffer_id == document.buffer_id && summary.document_version == document.version
-      return [] unless auto_require_plain_workspace?(document)
+      return [] unless inside_workspace?(document.uri) && !rails_workspace?
 
       only = params.dig(:context, :only)
       return [] if only && !only.empty? && !only.any? { |kind| ["", "quickfix"].include?(kind) }
@@ -2977,210 +3255,123 @@ module Ovallsp
       ranges = [params[:range]] + Array(params.dig(:context, :diagnostics)).filter_map do |diagnostic|
         diagnostic[:range] if diagnostic[:source] == DIAGNOSTIC_SOURCE && diagnostic[:code] == "unresolved-constant"
       end
-      paths = summary.reference_candidates.filter_map do |candidate|
-        next unless candidate.kind == :constant
-        name = candidate.name.delete_prefix("::")
-        next unless AUTO_REQUIRE_PATHS.key?(name)
-        next unless candidate.name.start_with?("::") || (candidate.owner.nil? && candidate.lexical_nesting.empty?)
-        next unless ranges.any? do |range|
-          range && (position_in?(range, candidate.location[:start]) || position_in?(candidate.location, range[:start]))
-        end
-        # Simple-name matches veto a proposal; they never establish identity.
-        next unless @workspace_index.find_by_simple_name(name).empty?
-
-        AUTO_REQUIRE_PATHS.fetch(name)
-      end.uniq
-      return [] if paths.empty?
-
-      parsed = Prism.parse(document.text)
-      return [] unless parsed.success?
-
-      statements = parsed.value.statements.body
-      leading_requires = statements.take_while { |node| static_require_path(node) }
-      nodes = [parsed.value]
-      until nodes.empty?
-        node = nodes.pop
-        return [] if node.is_a?(Prism::PreExecutionNode)
-
-        if node.is_a?(Prism::CallNode) && %i[require require_relative autoload load].include?(node.name)
-          return [] unless leading_requires.include?(node)
-        end
-        nodes.concat(node.compact_child_nodes)
-      end
-      existing = leading_requires.map { |node| static_require_path(node) }
-      first_execution = statements[leading_requires.length]&.location&.start_offset || document.text.bytesize
-      paths.filter_map do |path|
-        next if existing.include?(path)
-
-        edit = CodeActions::RequireInsertion.build(document.text, path)
-        next unless edit
-
-        offset = document.position_to_byte_offset(edit[:range][:start])
-        # The insertion module preserves headers and groups. Syntax still
-        # has to prove its chosen line is outside a statement, before code.
-        next if offset > first_execution || statements.any? do |node|
-          node.location.start_offset < offset && offset < node.location.end_offset
-        end
-
-        { title: "Add require '#{path}'", kind: "quickfix",
+      (features_needed(summary, ranges.compact) - required_features).map do |feature|
+        edit = CodeActions::RequireInsertion.build(document.text, feature)
+        { title: "Add require '#{feature}'", kind: "quickfix",
           edit: { documentChanges: [{ textDocument: { uri: document.uri, version: document.version },
                                      edits: [{ range: edit.fetch(:range), newText: edit.fetch(:new_text) }] }] } }
       end
     end
 
-    def static_require_path(node)
-      return unless node.is_a?(Prism::CallNode) && node.name == :require && node.receiver.nil? && node.block.nil?
+    def features_needed(summary, ranges)
+      summary.reference_candidates.filter_map do |candidate|
+        next unless candidate.kind == :constant
+        next unless ranges.any? { |range| position_in?(range, candidate.location[:start]) || position_in?(candidate.location, range[:start]) }
+        # A project's own class of the name may be the one that is meant.
+        next unless @workspace_index.find_by_simple_name(candidate.name.delete_prefix("::").split("::").first).empty?
 
-      arguments = node.arguments&.arguments
-      return unless arguments&.length == 1 && arguments.first.is_a?(Prism::StringNode)
-
-      arguments.first.unescaped
+        CodeActions::MissingRequire.feature(candidate.name) { |gem| @library.may_require?(@workspace_root, gem) }
+      end.uniq
     end
 
-    def auto_require_plain_workspace?(document)
-      # No existing Rails snapshot proves an absent entry is unloaded.
-      # Decline all Rails states, including partial markers and stale Agents.
-      return false if @agent_manager || @agent_bootstrap_pending
-      return false unless File.directory?(@workspace_root)
-
-      path = UriUtil.to_path(document.uri)
-      return false unless path && File.expand_path(path).start_with?(File.join(File.expand_path(@workspace_root), ""))
-
-      directory = File.dirname(path)
-      loop do
-        return false if %w[bin/rails config/environment.rb Gemfile gems.rb .ruby-version .tool-versions mise.toml].any? do |marker|
-          File.exist?(File.join(directory, marker))
-        end
-        parent = File.dirname(directory)
-        break if parent == directory
-
-        directory = parent
-      end
-      true
+    def inside_workspace?(uri)
+      path = UriUtil.to_path(uri)
+      !path.nil? && File.expand_path(path).start_with?(File.join(File.expand_path(@workspace_root), ""))
     end
 
-    # Insert `def name; end` into the class the call was made on -- which is
-    # the receiver's class, not the file the call is written in.
+    def rails_workspace?
+      !@agent_manager.nil? || @agent_bootstrap_pending ||
+        %w[bin/rails config/environment.rb].any? { |marker| File.exist?(File.join(@workspace_root, marker)) }
+    end
+
+    # `def name; end` in the class the call was made on, which is the
+    # receiver's class and not the file the call is written in.
     def define_method_action(document, summary, uri, diagnostic)
+      candidate = summary.reference_candidates.find do |c|
+        c.kind == :method_call && c.location == diagnostic[:range]
+      end
+      receiver = candidate && receiver_of(document, candidate)
+      return [] unless receiver
+
+      singleton = Types.class_object?(receiver)
+      owner = singleton ? receiver.type_arg : receiver
+      return [] unless owner.is_a?(Types::Nominal)
+
+      target = @workspace_index.class_declarations(owner.name).first
+      # An installed gem is not the user's to edit.
+      return [] if target.nil? || INSTALLED_GEM_PATH.match?(target[:uri].to_s)
+
+      edit = CodeActions::MethodDefinition.edit(
+        TextDocument.new(uri: target[:uri], text: source_text(target[:uri]), version: 0, language_id: "ruby"),
+        at: (target[:name_range] || target[:range])[:start], name: candidate.name, singleton: singleton,
+        arity: candidate.arguments ? candidate.arguments[:positional].to_i : 0, public_needed: !candidate.receiver.nil?
+      )
+      return [] unless edit
+
+      [{ title: "Define `#{'self.' if singleton}#{candidate.name}` in #{Index::SymbolId.bare_name(owner.name)}",
+         kind: "quickfix", diagnostics: [diagnostic],
+         edit: { changes: { target[:uri] => [edit] } } }]
+    end
+
+    INSTALLED_GEM_PATH = %r{/gems/[^/]+-[0-9][^/]*/}
+
+    # The method that was most likely meant, among those the receiver has.
+    def similar_method_action(document, summary, uri, diagnostic)
+      candidate = summary.reference_candidates.find do |c|
+        c.kind == :method_call && c.location == diagnostic[:range]
+      end
+      receiver = candidate && receiver_of(document, candidate)
+      return [] unless receiver
+
+      names = @query_service.members_of(receiver, prefix: "", context: { explicit_receiver: !candidate.receiver.nil? }).map(&:name)
+      replacement_action(uri, diagnostic, CodeActions::Closest.to(candidate.name, names))
+    end
+
+    def similar_constant_action(document, summary, uri, diagnostic)
+      candidate = summary.reference_candidates.find do |c|
+        c.kind == :constant && c.location == diagnostic[:range]
+      end
+      return [] unless candidate && !candidate.name.include?("::")
+
+      names = @constant_names.visible("", nesting: candidate.lexical_nesting).map(&:name)
+      replacement_action(uri, diagnostic, CodeActions::Closest.to(candidate.name, names))
+    end
+
+    def replacement_action(uri, diagnostic, name)
+      return [] unless name
+
+      [{ title: "Change to `#{name}`", kind: "quickfix", diagnostics: [diagnostic],
+         edit: { changes: { uri => [{ range: diagnostic[:range], newText: name }] } } }]
+    end
+
+    # The type a call is made on, `ClassOf[X]` for a constant in front of
+    # it and for `self` in a class method.
+    def receiver_of(document, candidate)
+      analysis = @local_inferencer.analysis_of(document, view_initial_env(document.uri))
+      offset = document.position_to_byte_offset(candidate.location[:start])
+      call = Features::SyntaxPath.new(analysis.root, offset).innermost(Prism::CallNode)
+      return nil unless call&.name.to_s == candidate.name
+
+      receiver, = analysis.call_at(call)
+      receiver.is_a?(Types::Union) ? Types.normalize_union(receiver.members - [Types::NIL]) : receiver
+    end
+
+    # The helper most likely meant: of the kind that was written, and one
+    # that this call gives enough to build a path with.
+    def route_helper_action(document, summary, uri, diagnostic)
       candidate = summary.reference_candidates.find do |c|
         c.kind == :method_call && c.location == diagnostic[:range]
       end
       return [] unless candidate
 
-      resolved = @reference_resolver.resolve(document, [candidate], uri: uri,
-                                                                    generation: @reference_index.generation).first
-      owner = resolved&.symbol_id&.owner || receiver_owner_for(document, candidate)
-      return [] unless owner
-
-      target = @workspace_index.class_declarations(owner).first
-      return [] unless target
-      # **Not into somebody else's installed gem.** The insertion target
-      # is the *owner's* declaring file, and for a class defined in a
-      # gem that is a read-only path inside the bundle -- so one click
-      # offered to edit vendored source. `…/gems/<name>-<version>/` is
-      # the shape every installed gem's path has, whatever the bundle
-      # layout; it is the same match the Runtime Agent uses to attribute
-      # a module to a gem.
-      return [] if INSTALLED_GEM_PATH.match?(target[:uri].to_s)
-      # **And not into a class that has no `end`.** `#insertion_for` aims
-      # at `range.end.character - 3`, which is where a one-line class
-      # keeps its `end`. `Widget = Class.new(Base)` ends in `se)`, so the
-      # `def` went inside the superclass expression and the file stopped
-      # parsing -- in the *declaring* file, which need not be the one the
-      # diagnostic was reported on. `024.82` is why this is indexed as a
-      # class at all, so the diagnostic is right and only the fix was
-      # wrong. A keyword class's location starts at `class`, strictly
-      # before its name; an assignment's starts at the name itself, which
-      # is the whole difference and is measured across four shapes.
-      return [] if declared_by_assignment?(target)
-
-      [{ title: "Define `#{candidate.name}` in #{Index::SymbolId.bare_name(owner)}",
-         kind: "quickfix", diagnostics: [diagnostic],
-         edit: { changes: { target[:uri] => [insertion_for(target, candidate)] } } }]
-    end
-
-    INSTALLED_GEM_PATH = %r{/gems/[^/]+-[0-9][^/]*/}
-
-    # **Immediately above the class's own `end`, not one line below its
-    # first.** "The class's start line plus one" is the body's first
-    # line only where the class is written across lines with nothing
-    # after the header: a one-line class put the `def` *after* its own
-    # `end`, and a header written across lines put it between `class Wide <`
-    # and the superclass. Both results parse -- which is why the E2E
-    # assertion, "the applied text parses", could not see either -- and
-    # neither defines the method: the first raises NoMethodError at the
-    # call the fix was offered for, the second a TypeError on load.
-    #
-    # The `end` is the one landmark this has without the class's body,
-    # which `WorkspaceIndex#class_declarations` does not carry.
-    # A declaration whose location begins at its own name was written as
-    # an assignment (`Widget = Class.new(Base)`, `Point = Struct.new(:x)`)
-    # and has no `end` for `#insertion_for` to aim at. Declining is what
-    # `024.302` settled for the same shape: offering nothing is correct
-    # where the edit would be wrong.
-    def declared_by_assignment?(target)
-      name_range = target[:name_range]
-      return false unless name_range
-
-      target[:range][:start] == name_range[:start]
-    end
-
-    def insertion_for(target, candidate)
-      range = target[:range]
-      # The parameters the call actually passes. Without them, applying
-      # this fix produced the *next* diagnostic immediately -- "takes 0
-      # arguments, but 2 given" -- whose own fix used to do nothing.
-      arity = candidate.arguments ? candidate.arguments[:positional].to_i : 0
-      signature = arity.positive? ? "(#{(1..arity).map { |i| "arg#{i}" }.join(', ')})" : ""
-
-      if range[:start][:line] == range[:end][:line]
-        # One line: insert just before the closing `end`, which is the
-        # only interior position this can name.
-        at = { line: range[:end][:line], character: [range[:end][:character] - 3, 0].max }
-        return { range: { start: at, end: at }, newText: "def #{candidate.name}#{signature}\nend\n" }
+      kind = candidate.name[/_(?:path|url)\z/]
+      given = candidate.arguments || {}
+      names = @route_registry.completion_names.select do |name|
+        name.end_with?(kind.to_s) &&
+          (given[:splat] || given[:keywords] ||
+            @route_registry.find_by_method_name(name).required_parts.length <= given[:positional].to_i)
       end
-
-      # The comment this replaces claimed "at the indentation its body
-      # uses" while two spaces were hardcoded, so a class nested in a
-      # module got its `def` at the wrong depth.
-      indent = " " * (range[:start][:character] + 2)
-      at = { line: range[:end][:line], character: 0 }
-      { range: { start: at, end: at },
-        newText: "#{indent}def #{candidate.name}#{signature}\n#{indent}end\n" }
-    end
-
-    # `candidate.receiver` is `{position:, written_self:}` -- a point, not
-    # a range. The first version asked it for `[:end]` and got `nil`, so
-    # every fix that needed the receiver's type answered nothing and the
-    # example that exists for it failed with an empty list rather than a
-    # wrong one. Read from the structure rather than from what a receiver
-    # looked like it should be.
-    def receiver_owner_for(document, candidate)
-      position = candidate.receiver.is_a?(Hash) ? candidate.receiver[:position] : nil
-      return nil unless position
-
-      type = @query_service.type_at(document, position, initial_env: {})
-      type.is_a?(Types::Nominal) ? type.name.to_s : nil
-    end
-
-    # How far the written name may be from a real helper before nothing
-    # is offered. Beyond this, "closest" stops meaning anything: two
-    # names four edits apart are different names, and rewriting one into
-    # the other is a wrong edit rather than a fix.
-    MAX_ROUTE_HELPER_DISTANCE = 3
-
-    # Replace the name with the closest helper the application actually has.
-    # Nothing is offered when nothing is close: a fix that rewrites one
-    # wrong name into another is worse than the diagnostic alone.
-    def route_helper_action(document, uri, diagnostic)
-      written = word_at_position(document, diagnostic[:range][:start])
-      return [] unless written
-
-      nearest = @route_registry.completion_names.min_by { |name| levenshtein(written, name) }
-      return [] unless nearest && levenshtein(written, nearest) <= MAX_ROUTE_HELPER_DISTANCE
-
-      [{ title: "Change to `#{nearest}`", kind: "quickfix", diagnostics: [diagnostic],
-         edit: { changes: { uri => [{ range: diagnostic[:range], newText: nearest }] } } }]
+      replacement_action(uri, diagnostic, CodeActions::Closest.to(candidate.name, names))
     end
 
     # Too many arguments has a defined edit: delete the ones past the
@@ -3316,21 +3507,6 @@ module Ovallsp
       return nil unless message =~ /takes (?:\d+\.\.)?(\d+)(?: positional)? argument/
 
       Regexp.last_match(1).to_i
-    end
-
-    # Edit distance, for "the closest helper the application has". Two rows
-    # rather than a full matrix: the inputs are identifier-length and this
-    # runs once per offered fix, so the shorter form is the simpler one.
-    def levenshtein(from, to)
-      previous = (0..to.length).to_a
-      from.each_char.with_index do |a, i|
-        current = [i + 1]
-        to.each_char.with_index do |b, j|
-          current << [previous[j + 1] + 1, current[j] + 1, previous[j] + (a == b ? 0 : 1)].min
-        end
-        previous = current
-      end
-      previous.last
     end
 
     def range_span(range)
@@ -3558,6 +3734,9 @@ module Ovallsp
       end
       prefix = word_prefix_at_position(document, position)
 
+      namespace = constant_path_before(document, position, prefix)
+      return { isIncomplete: false, items: constant_items(namespace, prefix, document, position) } if namespace
+
       # After a receiver dot the question is "what can be called on this
       # exact type", and the bare-prefix sources -- whose whole difficulty
       # is that they match too much -- must not be mixed into it.
@@ -3575,9 +3754,11 @@ module Ovallsp
       # longer a bound one, and the scope carries the class's instance
       # variables rather than only the method's (`024.86`).
       # A bare identifier is what the workspace and Kernel sources answer
-      # about. `$stdout`, `:symbol` and the name in a `def` are not bare
-      # identifiers, and each was answered with every constant starting
-      # with the same letters.
+      # about. `:symbol` and the name in a `def` are not bare identifiers,
+      # and each was answered with every constant starting with the same
+      # letters.
+      globals = global_variable_items(document, position, prefix)
+      return { isIncomplete: false, items: globals } if globals
       return { isIncomplete: false, items: [] } if bound_prefix_before?(document, position)
 
       route_items =
@@ -3592,8 +3773,69 @@ module Ovallsp
           end
         end
       bare = @prefix_completion.items(document: document, position: position, prefix: prefix,
-                                      initial_env: view_initial_env(document.uri))
-      { isIncomplete: bare.incomplete, items: route_items + bare.items }
+                                      nesting: nesting_at(document, position),
+                                      initial_env: view_initial_env(document.uri),
+                                      inherited: prefix.start_with?("@") ? inherited_variables(document, position) : [])
+      { isIncomplete: bare.incomplete, items: keyword_argument_items(document, position, prefix) + route_items + bare.items }
+    end
+
+    # The namespace in front of a constant being typed: "Shop" in
+    # `Shop::It`, "" in `::It`, nil where there is none.
+    def constant_path_before(document, position, prefix)
+      return nil if prefix.start_with?("@")
+
+      before = document.text[0...(document.position_to_char_offset(position) - prefix.length)]
+      line = before[(before.rindex("\n") || -1) + 1..]
+      line[/(?<![\w:.])((?:::)?[A-Z]\w*(?:::[A-Z]\w*)*)::\z/, 1] || (line.match?(/(?<![\w:)\]}?!])::\z/) ? "" : nil)
+    end
+
+    def constant_items(namespace, prefix, document, position)
+      nesting = nesting_at(document, position)
+      lookup = Diagnostics::ConstantLookup.new(@analysis.semantic_context(route_registry: @route_registry))
+      holder = namespace.empty? ? nil : lookup.resolve(namespace, nesting: nesting) || Index::SymbolId.bare_name(namespace)
+      @constant_names.in(holder, prefix).map do |entry|
+        Semantic::PrefixCompletion.constant_item(entry).merge(sortText: entry.name)
+      end
+    end
+
+    def nesting_at(document, position)
+      root = @local_inferencer.analysis_of(document, view_initial_env(document.uri)).root
+      Features::SyntaxPath.new(root, document.position_to_byte_offset(position)).nesting
+    end
+
+    # Replaces the `$` along with the word: an editor's idea of a word
+    # leaves it out.
+    def global_variable_items(document, position, prefix)
+      offset = document.position_to_char_offset(position) - prefix.length
+      return nil unless offset.positive? && document.text[offset - 1] == "$"
+
+      range = { start: document.char_offset_to_position(offset - 1), end: position }
+      names = document.text.scan(/\$[a-zA-Z_]\w*/) - ["$#{prefix}"]
+      (names + @signatures.global_names).uniq.select { |name| name.start_with?("$#{prefix}") }.sort.map do |name|
+        { label: name, kind: Semantic::PrefixCompletion::KIND_VARIABLE, filterText: name, textEdit: { range: range, newText: name } }
+      end
+    end
+
+    # The keyword arguments the call around the cursor still takes.
+    def keyword_argument_items(document, position, prefix)
+      return [] if prefix.start_with?("@")
+
+      call = enclosing_call_name_range(document, position) or return []
+      written = document.text[call.end...(document.position_to_char_offset(position) - prefix.length)]
+      return [] unless written.match?(/[(,]\s*\z/)
+
+      names = method_signature_help(document, position, document.text[call]).fetch(:signatures).flat_map do |signature|
+        signature[:parameters].filter_map { |parameter| parameter_text(signature, parameter)[/\A\??(\w+):/, 1] }
+      end
+      names.uniq.reject { |name| written.match?(/(?<!\w)#{name}:(?!:)/) }.select { |name| name.start_with?(prefix) }.map do |name|
+        { label: "#{name}:", kind: Semantic::PrefixCompletion::KIND_VARIABLE, insertText: "#{name}: ", detail: "keyword argument",
+          sortText: Semantic::PrefixCompletion.sort_text(Semantic::PrefixCompletion::GROUP_LOCAL, name) }
+      end
+    end
+
+    def parameter_text(signature, parameter)
+      label = parameter[:label]
+      label.is_a?(Array) ? signature[:label][label[0]...label[1]] : label
     end
 
     # `QueryService#members_of` already decides which members only one
@@ -3636,20 +3878,10 @@ module Ovallsp
                  sortText: Semantic::PrefixCompletion.sort_text(
                    member.conditional ? MEMBER_ON_ONE_BRANCH : MEMBER_ON_EVERY_BRANCH, member.name
                  ),
-                 data: completion_resolve_data(receiver_type, member.name) }
+                 data: Features::CompletionData.of_method(receiver_type, member.name) }
         snippet = completion_snippet(member)
         item.merge(snippet ? { insertText: snippet, insertTextFormat: SNIPPET_INSERT_FORMAT } : {})
       end
-    end
-
-    # What `completionItem/resolve` needs to find this member's
-    # declaration again, and nothing more: it travels to the editor and
-    # back on every item in the list.
-    def completion_resolve_data(receiver_type, name)
-      base = Types.base_nominal(receiver_type)
-      return nil unless base
-
-      { receiver: base.name, name: name }
     end
 
     # LSP InsertTextFormat.Snippet: `$1`/`${1:name}` become tab stops
@@ -3836,12 +4068,25 @@ module Ovallsp
       document.text[range]
     end
 
+    # The name of the call `position` is among the arguments of, as a range
+    # of characters: the innermost of the two ways to write one.
+    def enclosing_call_name_range(document, position)
+      [parenthesised_call_name_range(document, position), command_call_name_range(document, position)].compact.max_by(&:begin)
+    end
+
+    def command_call_name_range(document, position)
+      root = @local_inferencer.analysis_of(document, view_initial_env(document.uri)).root
+      found = Features::CommandCall.name_at(root, document.text, document.position_to_byte_offset(position)) or return nil
+
+      [found.begin, found.end].map { |offset| document.text.byteslice(0, offset).length }.then { |first, last| first...last }
+    end
+
     # The char-offset Range of the identifier immediately before the
     # unmatched `(` enclosing `position`, or nil if there isn't one —
     # shared by #enclosing_call_name (which just wants the text) and
     # #call_name_position (Task 013, which needs the *position* to look
     # up a receiver before it).
-    def enclosing_call_name_range(document, position)
+    def parenthesised_call_name_range(document, position)
       text = document.text
       idx = document.position_to_char_offset(position) - 1
       # *Unmatched*, which this claimed and did not do: it stopped at the
@@ -3969,6 +4214,8 @@ module Ovallsp
     STRUCTURAL_TOKENS = {
       PARENTHESIS_LEFT: :paren_open, PARENTHESIS_RIGHT: :paren_close,
       PARENTHESIS_LEFT_PARENTHESES: :nest_open,
+      # What Prism 2 calls the openers that have a name of their own there.
+      PARENTHESIS_LEFT_GROUPING: :nest_open, BRACE_LEFT_ARGUMENT: :nest_open, BRACE_LEFT_HASH: :nest_open,
       BRACKET_LEFT: :nest_open, BRACKET_LEFT_ARRAY: :nest_open, BRACKET_RIGHT: :nest_close,
       BRACE_LEFT: :nest_open, LAMBDA_BEGIN: :nest_open, BRACE_RIGHT: :nest_close,
       EMBEXPR_BEGIN: :nest_open, EMBEXPR_END: :nest_close,
@@ -4049,7 +4296,6 @@ module Ovallsp
       []
     end
 
-
     # If `position` sits on an identifier immediately preceded by `.`
     # (`receiver.|method`, cursor anywhere in "method"), returns the
     # receiver expression's own type — computed by querying #type_at
@@ -4115,7 +4361,8 @@ module Ovallsp
       offset = document.position_to_char_offset(position)
 
       left = name_start_offset(text, offset)
-      left.positive? && text[left - 1] == "."
+      # `1..` is a range being written.
+      left.positive? && text[left - 1] == "." && (left < 2 || text[left - 2] != ".")
     end
 
     def receiver_type_before_dot(document, position)
@@ -4125,7 +4372,11 @@ module Ovallsp
       left = name_start_offset(text, offset)
       return nil if left.zero? || text[left - 1] != "."
 
-      dot_position = document.char_offset_to_position(left - 1)
+      # What is before the dot, which can be `&.` and can start a line.
+      left -= 1
+      left -= 1 if left.positive? && text[left - 1] == "&"
+      left -= 1 while left.positive? && text[left - 1].match?(/\s/)
+      dot_position = document.char_offset_to_position(left)
       # An `@ivar` in a template gets its type from the controller action
       # that assigned it, and that arrives as the initial environment --
       # nothing in the template itself assigns it. Hover has always passed
@@ -4186,10 +4437,6 @@ module Ovallsp
       left -= 1 while left.positive? && word_char?(text[left - 1])
       left
     end
-
-
-
-
 
     # 024.86, and the roadmap's "the moment you type the sigil": an
     # `@` is part of the name being typed, not a boundary before it.
@@ -4293,7 +4540,10 @@ module Ovallsp
       # from the pre-reload environment and store it *after* the clear,
       # leaving a stale entry that nothing else invalidates.
       if needs_signature_reload
-        @index_mutation_mutex.synchronize { reload_signatures }
+        @index_mutation_mutex.synchronize do
+          @gem_signature_paths = gem_signature_paths
+          reload_signatures
+        end
         # **And then ask for the answers to be said again** (`024.344`).
         # The environment and the summary cache were both updated and
         # nothing published: editing `sig/typed.rbs` from `(Integer)` to
@@ -4309,6 +4559,8 @@ module Ovallsp
       # switch can touch dozens of files in one notification, and without
       # this a restart (or the same model) would otherwise be requested
       # once per file instead of once per batch.
+      refresh_source_models if needs_full_models_refresh || !changed_models.empty?
+      start_library_index if params.fetch(:changes, []).any? { |change| lockfile?(change.fetch(:uri)) }
       maybe_restart_agent if needs_restart
       return if needs_restart # a restart already refreshes everything
 
@@ -4358,6 +4610,31 @@ module Ovallsp
     def signature_file?(uri)
       path = UriUtil.to_path(uri) || uri
       path.end_with?(".rbs", ".rbi")
+    end
+
+    def lockfile?(uri) = uri.end_with?("/Gemfile.lock", "/gems.locked", "/#{Library::SignatureCollection::LOCKFILE}")
+
+    # Reads the application's schema and models, which needs neither the
+    # application running nor permission to run it.
+    def refresh_source_models
+      return unless @workspace_root
+
+      @source_models ||= Models::SourceModels.new(root: @workspace_root, workspace_index: @workspace_index,
+                                                  hierarchy_index: @hierarchy_index)
+      @index_mutation_mutex.synchronize do
+        responses = @source_models.responses { |uri| source_text(uri) }
+        @method_summary_store.clear if @model_registry.replace_source(responses)
+      end
+    rescue StandardError => e
+      @logger.error("failed to read the application's models: #{e.class}: #{e.message}")
+    end
+
+    def source_text(uri)
+      open = @document_store.fetch(uri: uri)
+      return open.text if open
+
+      path = UriUtil.to_path(uri)
+      path && File.file?(path) ? File.read(path, encoding: Encoding::UTF_8) : ""
     end
 
     def classify_rails_change(uri)
@@ -4876,9 +5153,14 @@ module Ovallsp
           typeDefinitionProvider: true,
           inlayHintProvider: true,
           codeActionProvider: true,
+          documentOnTypeFormattingProvider: { firstTriggerCharacter: "\n" },
+          implementationProvider: true,
+          typeHierarchyProvider: true,
+          foldingRangeProvider: true,
+          selectionRangeProvider: true,
           renameProvider: { prepareProvider: true },
           workspaceSymbolProvider: true,
-          completionProvider: { triggerCharacters: ["."], resolveProvider: true },
+          completionProvider: { triggerCharacters: [".", ":", "@", "$"], resolveProvider: true },
           semanticTokensProvider: {
             legend: { tokenTypes: SemanticTokens::LEGEND, tokenModifiers: SemanticTokens::MODIFIERS },
             full: true
@@ -4946,14 +5228,16 @@ module Ovallsp
       document = analyzable_document(@document_store.fetch(uri: uri))
       return empty_hover unless document
 
-      position = params.fetch(:position)
-      query_context = build_query_context(uri, position)
-      type = @query_service.type_at(document, position, initial_env: view_initial_env(uri), budget: query_context.budget)
-      warn_if_stale(query_context)
-      lines = hover_lines(document, position, type)
-      return empty_hover if lines.empty?
+      analysis = @local_inferencer.analysis_of(document, view_initial_env(uri))
+      card = hover_cards(document: document, analysis: analysis).card(params.fetch(:position))
+      return empty_hover if card.empty?
 
-      { contents: { kind: "plaintext", value: lines.join("\n") } }
+      { contents: { kind: @markdown_hover ? "markdown" : "plaintext", value: @markdown_hover ? card.to_markdown : card.to_plain } }
+    end
+
+    def hover_cards(**at)
+      Features::Hover.new(context: @analysis.semantic_context(route_registry: @route_registry), query_service: @query_service,
+                          documentation: method(:documentation_at), **at)
     end
 
     # `024.127`. `null`, not an empty `Hover`. The protocol declares the
@@ -4965,27 +5249,6 @@ module Ovallsp
     # document the store does not have.
     def empty_hover
       nil
-    end
-
-    # Same #receiver_type_before_dot Completion/Definition already use
-    # (Task 013's "同一式についてHoverとCompletionが同じreceiver型を利用す
-    # る"): when the cursor sits on a receiver-qualified method call, the
-    # extra Origin/Defined lines come from the exact same #members_of /
-    # #definitions_of a completion or go-to-definition request for the
-    # identical position would use. The overall expression type may still
-    # be Unknown even when its origin/definition are known (LocalInferencer
-    # doesn't chase a source method's own body to infer its return type),
-    # so this only omits the "-> Type" line for Unknown, rather than
-    # discarding a hover that otherwise has real content to show.
-    # The type of `self` where the cursor is, for a word that is not
-    # receiver-qualified. Nil when the position has a receiver in front of
-    # it: a receiver whose own type is Unknown must stay unanswered rather
-    # than fall back to the enclosing class, or `thing.article_params`
-    # would be answered from the file it is written in.
-    def enclosing_self_type(document, position)
-      return nil unless receiverless_call_at?(document, position)
-
-      @query_service.scope_at(document, position)&.implicit_self_type
     end
 
     # Whether the cursor is on the *message* of a call that was written
@@ -5017,52 +5280,6 @@ module Ovallsp
       false
     end
 
-    def hover_lines(document, position, type)
-      lines = type == Types::UNKNOWN ? [] : [type.to_s]
-      documentation = nil
-
-      word = word_at_position(document, position)
-      # No `.erb` exception any more. There was one, and it was the
-      # compensation for the real defect rather than a judgement about
-      # templates: `document` used to be the raw ERB here, which
-      # #receiver_type_before_dot cannot read, so the lookup was switched
-      # off for every view and `@user.full_name` in a template hovered
-      # nothing. `document` is now what #analyzable_document produced and
-      # what the ivar seed was computed against, which is the same pair
-      # completion and go to definition have always had.
-      #
-      # With no receiver the call is on the enclosing `self`, which is how
-      # most Ruby calls a method of its own class -- `article_params` in a
-      # controller. Go to definition and signature help were given this
-      # reading in 0.2.0 and hover was not, so hovering such a call
-      # answered an empty popup while H5 promises its parameter list with
-      # no qualifier about receivers. A template has no enclosing class,
-      # so #enclosing_self_type answers nil there and a bare helper call
-      # in a view is not looked up on `Object`.
-      receiver_type = word && (receiver_type_before_dot(document, position) || enclosing_self_type(document, position))
-      if receiver_type
-        # The call's own shape, first: hovering `value.documented(1)` is
-        # most often a question about what to pass, and the answer was
-        # only reachable by retyping `(` to trigger signature help.
-        signature = @query_service.signatures_of(receiver_type, word).first
-        lines.unshift(signature[:label]) if signature && signature[:label]
-
-        origin = hover_origin(receiver_type, word)
-        lines << "Origin: #{origin}" if origin
-
-        location = @query_service.definitions_of(receiver_type, word).first
-        if location
-          lines << "Defined: #{location[:uri]}:#{location[:range][:start][:line] + 1}"
-          documentation = documentation_at(location)
-        end
-      end
-
-      # Prose, separated from the type/origin/path lines by a blank line
-      # rather than run together with them -- otherwise the comment's
-      # first line reads as part of the signature.
-      documentation ? lines + ["", documentation] : lines
-    end
-
     # The comment block above a declaration, read from the buffer if the
     # file is open and from disk otherwise (0.2.0). Nothing indexes
     # comments: they live in the source, and this is the only place that
@@ -5078,47 +5295,30 @@ module Ovallsp
       nil
     end
 
-    # Fills in the documentation for the one item the editor is actually
-    # showing (0.2.0).
+    # Fills in the signature and the documentation of the one item the
+    # editor is actually showing (0.2.0).
     #
     # Reading the source for every candidate would put a file read per
     # item on the request path, for documentation the user sees for one of
     # them at most -- so the list carries only `data`, the receiver and
     # name this needs to find the declaration again.
     def completion_resolve_result(params)
-      item = params.dup
-      data = item[:data]
-      # Only that there is a `data`. A `data` missing either key cannot
-      # produce a definition either -- `definitions_of` answers nothing
-      # for a nil name -- so testing the keys here was a condition no
-      # input could reach.
-      return item unless data
+      data = params[:data]
+      return params unless data.is_a?(Hash)
 
-      location = @query_service.definitions_of(Types::Nominal.new(name: data[:receiver]), data[:name]).first
-      return item unless location
+      receiver = Features::CompletionData.receiver(data)
+      return params unless receiver || data[:constant].is_a?(String)
 
-      documentation = documentation_at(location)
-      return item unless documentation
+      described = receiver ? hover_cards.method(receiver, data[:name]) : hover_cards.constant(data[:constant])
+      detail = described.overloads.first || (described.title unless receiver)
+      detail = "#{detail} -> #{params[:detail]}" if receiver && detail && params[:detail] && !detail.include?(" -> ")
+      item = detail ? params.merge(detail: detail) : params
+      return item unless described.documentation
 
-      # `plaintext`, the same kind hover sends. RDoc/YARD is not markdown:
-      # under CommonMark two comment lines become one run-on paragraph
-      # and `*bold*`/`+code+`/`_italic_` are reinterpreted, so declaring
-      # it markdown rendered one source two ways depending on which
-      # request asked for it.
-      item.merge(documentation: { kind: "plaintext", value: documentation })
+      item.merge(documentation: { kind: @markdown_documentation ? "markdown" : "plaintext", value: described.documentation })
     rescue StandardError => e
       @logger.error("failed to resolve completion item: #{e.class}: #{e.message}")
       params
-    end
-
-    HOVER_ORIGIN_LABEL = {
-      source: "source declaration", model_column: "Active Record column",
-      model_association: "Active Record association", signature: "RBS/Gem signature"
-    }.freeze
-
-    def hover_origin(receiver_type, word)
-      member = @query_service.members_of(receiver_type, prefix: word).find { |m| m.name == word }
-      member && HOVER_ORIGIN_LABEL[member.origin]
     end
 
     def respond(id, result)

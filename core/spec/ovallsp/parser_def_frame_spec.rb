@@ -95,7 +95,7 @@ RSpec.describe "Ovallsp::ParserService: a `def` in a nameless block and the fram
 
   let(:anonymous_class) do
     <<~RUBY
-      Anon = Class.new do
+      anon = Class.new do
         n = 0
         def a
           n = 1

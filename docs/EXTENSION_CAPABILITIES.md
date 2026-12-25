@@ -21,7 +21,7 @@ row is skipped is not shipped.** If a row cannot pass yet, it stays in
 this document marked `NOT YET` with the reason, so the gap is visible
 rather than merely absent.
 
-G20 and Q4 additionally drive isolated plain Ruby workspaces. Q4 is supported only in that limited plain Ruby scope and declines in Rails. These source-level Core checks do not replace the packaged extension-host release gate.
+G20 and Q4 additionally drive isolated plain Ruby workspaces. These source-level Core checks do not replace the packaged extension-host release gate.
 
 ## The environment this guarantee covers
 
@@ -126,12 +126,18 @@ suite in step: every row must have an example, every example a row.
 | C8 | Accepts a completion for a method whose parameters are known | the call is written out with each parameter as a tab stop (`takes_two(first, second)`) | PASS |
 | C9 | Accepts a completion for a method that takes nothing | the bare name, no parentheses | PASS |
 | C10 | Accepts a completion for a method that takes arguments of unknown shape | `where($1)` — parentheses opened, cursor inside | PASS |
-| C11 | Types `post.` or `@post.` inside an ERB template, where the template itself assigns `post` or a controller action assigns `@post` | the model's members, resolved from the template's Ruby regions rather than its HTML — the `@ivar` from the controller action that assigned it, as hover already did. **A partial's local** (`article` in `_article.html.erb`) is not resolved: its type comes from the `render` call site, which nothing reads (024.44) | PASS |
+| C11 | Types `post.` or `@post.` inside an ERB template, where the template itself assigns `post` or a controller action assigns `@post` | the model's members, resolved from the template's Ruby regions rather than its HTML — the `@ivar` from the controller action that assigned it, as hover already did. | PASS |
 | C12 | Types `Art` with no receiver in front of it | workspace classes, the locals in scope, and the methods callable at that position | PASS |
 | C13 | Highlights a completion candidate declared with an RDoc/YARD comment, *in the list a receiver produced* | the comment appears as the item's documentation | PASS |
 | C14 | Types `self.` inside a method body | the members of whatever `self` is *there* — the class's instance methods inside `def x`, its singleton methods inside `def self.x` and inside `class << self` | PASS |
 | C15 | Types `@` inside a method | the instance variables the class assigns anywhere, not only the ones this method assigns | PASS |
 | C16 | Types `.` after a chained relation — `Post.where(...).order(:id).` | the relation's own members, not nothing: the chain keeps its type past the second link | PASS |
+| C17 | Types `Shop::` | the classes, modules and constants `Shop` holds, and nothing else | PASS |
+| C18 | Types inside the parentheses of a call that takes keywords | the keyword arguments not yet given (`beta:`) | PASS |
+| C19 | Types `article.` where nothing of the application is running | the columns `db/schema.rb` gives the model and the associations its class declares | PASS |
+| C20 | Types `.` after an object whose class comes from an installed gem | the methods the gem's source defines | PASS |
+| C21 | Types `.` after a query of a model, whether or not the application is running | the model's scopes and class methods, beside what every query answers | PASS |
+| C22 | Types `.` after a local that a partial is given (`article.` in `_article.html.erb`) | the members of what the `render` calls that draw the partial pass it | PASS |
 
 C4, C5 and C6 were all broken and are now fixed. C5/C6 shared one cause:
 a bare constant inferred as `Unknown`, so nothing downstream ever saw a
@@ -150,6 +156,10 @@ which is what it is for.
 | D3 | Go to definition on a stdlib method | jumps into the RBS declaration | PASS |
 | D4 | Go to **type** definition on an expression | jumps to the class the expression evaluates to, not to the method that produced it | PASS |
 | D5 | Go to type definition where the type is not known, or is not a workspace class | nothing, rather than the nearest name that looks right | PASS |
+| D6 | Go to definition on a local, a parameter or an `@ivar` | where it is assigned or declared | PASS |
+| D7 | Go to definition on `super`, on `&:name`, or on the method a callback names | the method that will be called | PASS |
+| D8 | Go to definition on the string of a `require_relative` or a `render` | the file it names | PASS |
+| D9 | Go to implementation on a class or a method | every subclass, or every place below the class that writes the method again | PASS |
 
 ## Diagnostics
 
@@ -174,6 +184,10 @@ which is what it is for.
 | G18 | Calls a method that does not exist on a class inheriting from a gem | it is reported — the running application's own class list is what makes the receiver knowable | PASS |
 | G19 | Calls a method that does not exist on a chained relation | **nothing is reported** — a relation reaches `ActiveRecord::AttributeMethods`, which answers at call time, so a report there would be a wrong answer | PASS |
 | G20 | Changes `ovallsp.diagnostics.severities` | enabled checks can be downgraded or suppressed with `none`; open and closed diagnostics refresh without editing files; removing overrides restores defaults | PASS |
+| G21 | Calls a misspelt method on a value of a core class, or misspells a local | it is reported, in a plain Ruby project too | PASS |
+| G22 | Switches `possible-nil` on in `ovallsp.diagnostics.severities` | a call on something that may be nil is reported, and stops being where the code has ruled nil out | PASS |
+| G23 | Misspells a call inside a controller, a job or a mailer of a trusted, running application | it is reported; what the framework and the installed gems add as the application boots is not | PASS |
+| G24 | Misspells a call on an instance variable, or on what is taken from one, inside an ERB template | it is reported, where only one controller draws the template | PASS |
 
 G4 used to follow from the same missing-ancestor problem as C4 and is now
 closed: the Runtime Agent reports what each model actually responds to,
@@ -201,6 +215,7 @@ settle. Everything it declines is listed under the non-goals below.
 | S2 | Types `(` after a stdlib method | the RBS overload label | PASS |
 | S3 | Types `(` after a route helper | the helper's required parts | PASS |
 | S4 | Moves the cursor within a parenthesized call | highlights the matching positional/rest or named keyword parameter; no parameter range for excess, unknown or ambiguous arguments | PASS |
+| S5 | Writes arguments without parentheses: `link_to "Home", ` | the same signature, with the parameters named as they are declared | PASS |
 
 ## Semantic highlighting
 
@@ -219,6 +234,8 @@ settle. Everything it declines is listed under the non-goals below.
 | W5 | Opens the call hierarchy on a workspace method | its callers, across files, each with the range of the call inside the calling method | PASS |
 | W6 | Expands the outgoing side | the methods that method calls, each with the range of the call | PASS |
 | W7 | Renames a local that a method or block parameter declares | the declaration is rewritten with the uses — leaving it behind hands back a method that raises `NameError`, or one that silently answers something else where the body assigns before it reads. A *keyword* parameter is refused instead: its name is the method's interface, and rewriting it renames the keyword every caller passes (024.273) | PASS |
+| W8 | Opens the type hierarchy on a class | what it is built from, and what is built from it, one step at a time | PASS |
+| W9 | Asks for the calls out of a method that uses `super`, `send(:name)`, `map(&:name)` or `Foo.new` | the methods those reach are listed with the ones called by name | PASS |
 
 ## In the current file
 
@@ -230,6 +247,8 @@ and that index's rebuild is O(workspace).
 |---|---|---|---|
 | F1 | Puts the cursor on a local variable | every occurrence of that local, in that file, highlighted — and not a same-named local in another scope | PASS |
 | F2 | Puts the cursor on a method name | its declaration and its call sites in that file, highlighted, with the write/read distinction the protocol carries | PASS |
+| F3 | Folds the code, or expands the selection | folds end above the line that closes them; a selection grows from the word to the expression around it | PASS |
+| F4 | Presses Enter after `def go` or `[1].each do` | the `end` it still needs is written below, and only when it is missing | PASS |
 
 ## In the editor's margins
 
@@ -239,6 +258,7 @@ What the type engine already answers on hover, shown where the code is.
 |---|---|---|---|
 | I1 | Opens a file with local variables | the inferred type appears after each assignment, and nowhere the type is not known | PASS |
 | I2 | Opens a file with calls to workspace methods | each argument carries the parameter name it is being passed as | PASS |
+| I3 | Opens a file that calls `Foo.new(1, 2)` or assigns `a, b = 1, "x"` | the names `initialize` gives its parameters, and a type after each of the assigned names | PASS |
 
 ## Quick fixes
 
@@ -251,18 +271,18 @@ defined** — a fix that guesses is a wrong edit applied with one click.
 | Q1 | Invokes the quick fix on an unknown method | a `def` for it is inserted into the class the call was made on | PASS |
 | Q2 | Invokes it on an unknown route helper | the name is replaced with the closest helper the application actually has | PASS |
 | Q3 | Invokes it on a call with too many arguments | the surplus arguments are removed; with too *few*, nothing is offered, because there is no value to write | PASS |
-| Q4 | Requests a quick fix on JSON, URI or Pathname in a supported plain Ruby file | offers a finite, versioned `Add require` edit without diagnostics; declines in Rails or when safety cannot be established; no duplicate import after applying it | PASS |
+| Q4 | Requests a quick fix on a constant of the standard library that no file of the project requires | offers `Add require`, among the requires the file has, without a diagnostic; not in Rails, and not again after applying it | PASS |
+| Q5 | Invokes the quick fix on a misspelt method or constant | the name is replaced with the closest one there is | PASS |
+| Q6 | Invokes it on an unknown method called on a class, or with no receiver | a `def self.` or a `def` is inserted, above `private` where the call comes from outside | PASS |
 
-G20 preserves safe mode: overrides only lower the severity of a check already enabled in that mode, or suppress it; they cannot enable unresolved-constant. Q4 supports top-level bare constants or explicit root names, with no workspace name conflict. It declines for Rails, bundle/Ruby selector files (Gemfile, gems.rb, .ruby-version, .tool-versions, mise.toml), unknown or incomplete state, and unsafe syntax or insertion positions. CodeAction performs no Ruby execution, autoload or gem discovery. Versioned edits require client support; the current VS Code client drops the supplied version during conversion, so stale-edit refusal is not guaranteed.
+G20's overrides raise, lower or suppress a check, and switch on one that is off by default (G22). Q4 is not offered in a Rails application, which has loaded most of them, nor where the project declares a constant of the name; what newer Rubies ship as gems (`CSV`, `BigDecimal`) is offered only where the lockfile has it. Versioned edits require client support; the current VS Code client drops the supplied version during conversion, so stale-edit refusal is not guaranteed.
 
 ## What this document deliberately does not promise
 
-- Type checking in the sense a static type checker means it. There is no
-  flow-sensitive analysis, no generics beyond the built-in container
-  shapes, and no exhaustiveness. Argument *types* are checked as of 0.2.0
-  (G15), but only where a signature declares one and the argument's type
-  is known — G5 still counts arguments, and a call neither can judge is
-  left alone rather than guessed at.
+- Type checking in the sense a static type checker means it. Types follow
+  the flow of the code and narrow with its conditions, but nothing asks for
+  every branch of a `case` to be handled, and a call whose argument's type
+  is not certain is left alone rather than guessed at.
 - Syntax colouring. A TextMate grammar decides how a file is tokenised
   for display, which is a presentation concern and not what this engine
   knows anything about; VS Code's bundled Ruby extension already
@@ -284,8 +304,8 @@ G20 preserves safe mode: overrides only lower the severity of a check already en
   handshake still reports and keeps running — a different check, with a
   different failure mode, and `docs/KNOWN_LIMITATIONS.md` describes it.
 - Anything while the workspace is untrusted: the Runtime Agent does not
-  start, so every Rails-derived capability (H2, C3, C4, C5, C7, C11, D2,
-  G3, G4, G12, S3) degrades to its static-only answer by design. That
+  start, so the capabilities that need the application running (C4, C5, C7,
+  G3, G4, G12, S3) degrade to their static-only answer by design. That
   included one defect rather than a degradation until 0.2.0: G3's check
   reported *every* `*_path`/`*_url` call as a missing route, because an
   empty route table answered "no such route" rather than "I do not know".

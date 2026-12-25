@@ -88,7 +88,7 @@ RSpec.describe "Ovallsp::Signatures untyped RBS functions (0.1.12)" do
     # has no method with a rest-keyword and no rest-positional to show it
     # with -- so the fixture states it directly.
     it "marks a signature that accepts arbitrary keywords" do
-      expect(label_for("opts")).to include("...")
+      expect(label_for("opts")).to include("**untyped")
     end
 
     # A required keyword is the one a caller *must* type, so leaving it out
@@ -109,7 +109,7 @@ RSpec.describe "Ovallsp::Signatures untyped RBS functions (0.1.12)" do
     # produce this and swapping them rendered `f(?limit:, name:)` with
     # nothing failing (0.1.12, round 9).
     it "lists a required keyword before an optional one" do
-      expect(label_for("both_kw")).to eq("both_kw(name:, ?limit:) -> void")
+      expect(label_for("both_kw")).to eq("both_kw(name: String, ?limit: Integer) -> void")
     end
 
     # Positionals before keywords, in the order a call is written. The
@@ -119,19 +119,17 @@ RSpec.describe "Ovallsp::Signatures untyped RBS functions (0.1.12)" do
     # `pack(?buffer:, string)` with nothing failing. 141 method types in
     # the RBS core this loads have both (0.1.12).
     it "lists positionals before keywords" do
-      expect(label_for("mixed")).to eq("mixed(String, ?count:) -> void")
+      expect(label_for("mixed")).to eq("mixed(String, ?count: Integer) -> void")
     end
 
-    # And `...` last: it means "and more beyond what is named", which is
-    # only true after the names.
-    it "puts the rest marker after the parts it names" do
-      expect(label_for("trailing")).to eq("trailing(String, ...) -> void")
+    it "puts the rest parameter after the parts it names" do
+      expect(label_for("trailing")).to eq("trailing(String, *Integer) -> void")
     end
 
     # `*rest` and `**rest` each independently mean "accepts more than it
     # names"; a marker driven by only one of them is silent for the other.
     it "marks a signature that accepts arbitrary positionals" do
-      expect(label_for("splat")).to include("...")
+      expect(label_for("splat")).to include("*Integer")
     end
 
     # RBS refuses to parse a block on an untyped method type, so these two

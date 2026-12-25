@@ -62,7 +62,7 @@ module Ovallsp
     FileSummary = Data.define(:uri, :content_hash, :document_version, :declarations, :diagnostics, :source,
                                :read_sequence, :ancestor_facts, :alias_facts, :reference_candidates,
                                :generated_method_facts, :open_surface_owners, :module_function_names,
-                               :buffer_id, :pattern_bound_names, :macro_call_ranges) do
+                               :buffer_id, :pattern_bound_names, :macro_call_ranges, :requires) do
       # `module_function_names`: `[owner, name]` pairs this file wrote a
       # `module_function :name` for. A *fact*, not a rewrite, because the
       # method it names may be declared in a different file -- which is
@@ -81,6 +81,8 @@ module Ovallsp
       # method somewhere else in the same workspace, and hover, go to
       # definition, references and highlight all read the candidate and
       # must keep answering on it (`024.327`).
+      #
+      # `requires`: what this file asks `require` for by a written name.
       #
       # `pattern_bound_names`: names this file's patterns bind and the
       # occurrence list deliberately does *not* carry. An `_`-prefixed
@@ -104,12 +106,12 @@ module Ovallsp
       # the publish funnel and this layer kept it.
       def initialize(source: :buffer, read_sequence: 0, ancestor_facts: [], alias_facts: [], reference_candidates: [],
                       generated_method_facts: [], open_surface_owners: [], module_function_names: [],
-                      buffer_id: nil, pattern_bound_names: [], macro_call_ranges: [], **rest)
+                      buffer_id: nil, pattern_bound_names: [], macro_call_ranges: [], requires: [], **rest)
         super(source: source, read_sequence: read_sequence, ancestor_facts: ancestor_facts, alias_facts: alias_facts,
               reference_candidates: reference_candidates, generated_method_facts: generated_method_facts,
               open_surface_owners: open_surface_owners, module_function_names: module_function_names,
               buffer_id: buffer_id, pattern_bound_names: pattern_bound_names,
-              macro_call_ranges: macro_call_ranges, **rest)
+              macro_call_ranges: macro_call_ranges, requires: requires, **rest)
       end
     end
   end

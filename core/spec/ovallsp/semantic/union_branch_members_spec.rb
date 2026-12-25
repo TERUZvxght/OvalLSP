@@ -99,44 +99,11 @@ RSpec.describe "a Union receiver's members, one branch at a time" do
     end
   end
 
-  # **What enumerating per branch costs**, pinned so it is visible rather
-  # than discovered. `MethodResolver#complete` caps its answer at 50
-  # names, and the cap is now applied to each branch instead of to the
-  # merged list -- so a name past a large branch's own 50 has not been
-  # produced by that branch, and the fold calls it conditional even
-  # though both branches declare it.
-  #
-  # It errs the cheap way round: truncation only ever removes a name from
-  # a branch, so it can only move a label *toward* conditional, never
-  # into the every-branch band on a receiver that would raise. And it is
-  # one name against the 119 the same fixture repairs -- driven at BASE
-  # and here, `Big | Small` with 61 methods on `Big` gives 1 of 170
-  # unconditional before and 120 of 171 after, with `zshared` the single
-  # name that moves the wrong way.
-  describe "the source-name cap, applied per branch" do
-    def index_big(count)
-      body = (1..count).map { |i| "  def a#{format('%02d', i)}; end\n" }.join
-      index_source("class Big\n#{body}  def zshared; end\nend\nclass Small\n  def zshared; end\nend\n")
-    end
+  it "calls a name both branches declare unconditional however much one of them declares" do
+    body = (1..60).map { |i| "  def a#{format('%02d', i)}; end\n" }.join
+    index_source("class Big\n#{body}  def zshared; end\nend\nclass Small\n  def zshared; end\nend\n")
 
-    let(:receiver) { union(nominal("Big"), nominal("Small")) }
-
-    it "keeps a name both branches declare unconditional while the branch fits under the cap" do
-      index_big(49)
-
-      expect(member(receiver, "zshared").conditional).to be(false)
-    end
-
-    # The distinguishing value: same fixture, twelve more methods on one
-    # branch, and the shared name is still *offered* -- which is what a
-    # user acts on -- but sorts into the one-branch-only band.
-    it "still offers a name the cap cut from the larger branch, marked conditional" do
-      index_big(60)
-
-      expect(member(receiver, "zshared")).not_to be_nil
-      expect(member(receiver, "zshared").conditional).to be(true)
-      expect(service.members_of(receiver, prefix: "").count { |m| !m.conditional }).to be > 100
-    end
+    expect(member(union(nominal("Big"), nominal("Small")), "zshared").conditional).to be(false)
   end
 
   # `024.252`, and the direction section 0 ranks worst: completion sorted

@@ -24,22 +24,68 @@ module Ovallsp
     end
     NIL = NilType.new.freeze
 
+    # The type of an expression that never produces a value: `return`,
+    # `raise`, `break`. Internal to the evaluator -- `join` drops it, and it
+    # is never recorded, returned or stored in an environment.
+    class Never
+      def to_s = "Never"
+    end
+    NEVER = Never.new.freeze
+
     # A concrete class/module reference, e.g. Nominal("User").
-    Nominal = Data.define(:name) do
-      def to_s
-        name
-      end
+    #
+    # `rooted` says the name is absolute: it came from a literal or from a
+    # signature, so it names the top-level class whatever namespace the
+    # expression is written in. It sits *beside* the name rather than in it,
+    # because every reader compares and prints the bare spelling; only the
+    # readers that look the class up need to know, and they ask
+    # `lookup_name`. Two nominals of one name are one type either way.
+    #
+    # `literal` is set on a declared type that is one value rather than a
+    # class -- the `0` in `rand: (0) -> Float` -- and is likewise no part
+    # of what makes two types equal.
+    Nominal = Data.define(:name, :rooted, :literal) do
+      def initialize(name:, rooted: false, literal: nil) = super
+
+      def to_s = name
+
+      def lookup_name = rooted ? "::#{name.delete_prefix('::')}" : name
+
+      def ==(other) = other.is_a?(Nominal) && other.name == name
+
+      alias_method :eql?, :==
+
+      def hash = name.hash
     end
 
-    # A single-parameter generic container, e.g. Relation[Order] or
-    # CollectionProxy[Order]. Full generics (arbitrary arity, user-defined
-    # types) are still out of scope — this exists only for the built-in
-    # Active Record shapes Task 007 introduces
-    # (docs/03-semantic-engine.md section 7.1).
-    Generic = Data.define(:name, :type_arg) do
-      def to_s
-        "#{name}[#{type_arg}]"
+    # A generic container, e.g. Array[Integer], Hash[Symbol, String],
+    # Relation[Order].
+    #
+    # `type_arg` is the last argument -- the element of an Array and the
+    # value of a Hash -- which is what every one-parameter shape means by it.
+    #
+    # `elements` is what a *literal* additionally says: an Array of types for
+    # a tuple (`[1, "a"]`), a Hash of name => type for a record
+    # (`{a: 1}`). It refines `x[0]`, `h[:a]` and multiple assignment and
+    # takes no part in equality, so `[1]` and `[2]` stay one type.
+    Generic = Data.define(:name, :type_args, :elements, :rooted) do
+      def initialize(name:, type_args: nil, type_arg: nil, elements: nil, rooted: false)
+        args = type_args || [type_arg || UNKNOWN]
+        args = [UNKNOWN] if args.empty? || args.all?(Unknown)
+        super(name: name, type_args: args.freeze, elements: elements, rooted: rooted)
       end
+
+      def type_arg = type_args.last
+
+      def to_s = "#{name}[#{type_args.join(', ')}]"
+
+      def lookup_name = rooted ? "::#{name.delete_prefix('::')}" : name
+
+      def ==(other) = other.is_a?(Generic) && other.name == name && other.type_args == type_args
+
+      alias_method :eql?, :==
+
+      def hash = [name, type_args].hash
     end
 
     # Generic names that stand for a *shape* this engine models rather than
@@ -128,11 +174,7 @@ module Ovallsp
     # nil declines, wherever the receiver is not a class this engine can
     # name: an Unknown receiver, and the generics that stand for a shape
     # rather than a class (`INTERNAL_GENERIC_NAMES`, which `base_nominal`
-    # already refuses). A Union declines whole rather than in part, so a
-    # branch that cannot be named is not silently dropped from *this*
-    # answer -- `LocalInferencer#resolve_call`'s own union fallback may
-    # then still answer from the branches that can, which is the rule it
-    # already applies to every other call and not something added here.
+    # already refuses). A union is asked branch by branch.
     def self.class_of(receiver_type)
       case receiver_type
       when Nominal then class_object(receiver_type)
@@ -167,36 +209,10 @@ module Ovallsp
           base && class_object(base)
         end
       when NilType then class_object(Nominal.new(name: "NilClass"))
-      when Union
-        members = receiver_type.members.map { |member| class_of(member) }
-        normalize_union(members) if members.none?(&:nil?)
       end
     end
 
-    # The call shape `class_of` answers about: `x.class`, written with a
-    # receiver and nothing else. Both extra guards decline, and Ruby says
-    # they are not the same case:
-    #
-    #   $ ruby -e '
-    #   s = "x"
-    #   p(s.class { })
-    #   begin; p s.class(1); rescue ArgumentError => e; p e.class; end
-    #   '
-    #   # => String
-    #   # => ArgumentError
-    #   # ruby 3.4.10
-    #
-    # An argument means this is not `Object#class`, which takes none, so
-    # the call is somebody's own method or a mistake and this table does
-    # not know its return type. A block is merely *ignored* by
-    # `Object#class`, so declining there gives up an answer Ruby would
-    # have -- a missing answer rather than a wrong one, which is the
-    # direction section 0 asks for, and it keeps this predicate the plain
-    # shape it claims to be rather than a partial model of Ruby's
-    # argument rules.
-    def self.class_call?(node)
-      node.receiver && node.name == :class && node.arguments.nil? && node.block.nil?
-    end
+    MAX_UNION_MEMBERS = 12
 
     # A normalized set of >= 2 distinct member types. Never nests another
     # Union — use Types.normalize_union to build one safely.
@@ -216,6 +232,10 @@ module Ovallsp
         name
       end
     end
+
+    # What a method's own block answers, inside that method's summary:
+    # each caller's block takes its place.
+    BLOCK_RESULT = TypeParameter.new(name: "block")
 
     # A block/proc's shape: `parameters` is the ordered list of types its
     # own parameters are bound to, `return_type` is what its body
@@ -245,7 +265,58 @@ module Ovallsp
       case type
       when Nominal then type
       when Generic
-        Nominal.new(name: type.name) unless INTERNAL_GENERIC_NAMES.include?(type.name)
+        Nominal.new(name: type.name, rooted: type.rooted) unless INTERNAL_GENERIC_NAMES.include?(type.name)
+      when ProcType then core("Proc")
+      end
+    end
+
+    # A core or stdlib class, named absolutely.
+    def core(name) = Nominal.new(name: name, rooted: true)
+
+    # The type without what one literal of it happened to hold.
+    def generalized(type)
+      type.is_a?(Generic) && type.elements ? type.with(elements: nil) : type
+    end
+
+    def array_of(element, elements: nil)
+      Generic.new(name: "Array", type_arg: element, elements: elements, rooted: true)
+    end
+
+    def hash_of(key, value, elements: nil)
+      Generic.new(name: "Hash", type_args: [key, value], elements: elements, rooted: true)
+    end
+
+    # The union of what several paths produce, ignoring the paths that
+    # produce nothing. NEVER when none of them does.
+    def join(types)
+      live = types.reject { |type| type.is_a?(Never) }
+      live.empty? ? NEVER : normalize_union(live)
+    end
+
+    # Whether any part of the type is undetermined. A check that asserts
+    # something about the user's code asks this first: `String | Unknown`
+    # is a useful thing to complete on and not something to report about.
+    def uncertain?(type)
+      case type
+      when Unknown, Never, TypeParameter then true
+      when Union then type.members.any? { |member| uncertain?(member) }
+      else false
+      end
+    end
+
+    # The type as a person reads it. "or something unknown" is a fact the
+    # engine needs and a reader does not.
+    def display(type)
+      case type
+      when Union
+        known = type.members.reject { |member| member.is_a?(Unknown) }
+        known.empty? ? type.to_s : known.map { |member| display(member) }.uniq.join(" | ")
+      when Generic
+        return type.name if type.type_args.all?(Unknown)
+
+        "#{type.name}[#{type.type_args.map { |argument| display(argument) }.join(", ")}]"
+      when ProcType then "(#{type.parameters.map { |parameter| display(parameter) }.join(", ")}) -> #{display(type.return_type)}"
+      else type.to_s
       end
     end
 
@@ -270,19 +341,36 @@ module Ovallsp
       # type argument for GenericRuleRegistry to dispatch on, so collapsing
       # to the plain one threw away the ability to resolve anything called
       # on the result.
-      generic_unknown_names = flattened.filter_map do |t|
-        t.name if t.is_a?(Generic) && t.type_arg.is_a?(Unknown)
-      end
+      flattened = flattened.reject { |t| t.is_a?(Never) }
+      generics = flattened.grep(Generic)
+      informative = generics.reject { |t| t.type_args.all?(Unknown) }.map(&:name)
+      unknown_generic = generics.map(&:name) - informative
       flattened = flattened.reject do |t|
-        t.is_a?(Nominal) && generic_unknown_names.include?(t.name)
+        case t
+        when Nominal then unknown_generic.include?(t.name)
+        # `[]` beside `[1]` is an Array of Integer that happens to be empty.
+        when Generic then t.type_args.all?(Unknown) && informative.include?(t.name)
+        end
       end
-      unique = flattened.uniq.sort_by { |t| t.to_s }
+      unique = flattened.group_by(&:itself).map { |type, same| merge_same(type, same) }.sort_by(&:to_s)
 
       case unique.size
       when 0 then UNKNOWN
       when 1 then unique.first
+      # A list of forty classes tells a reader nothing, and is data rather
+      # than a type.
+      when (MAX_UNION_MEMBERS + 1).. then UNKNOWN
       else Union.new(members: unique.freeze)
       end
+    end
+
+    # Equal types may still differ in what a literal said about its
+    # elements; two literals that disagree say nothing about either.
+    def merge_same(type, same)
+      return type unless type.is_a?(Generic) && same.length > 1
+      return type if same.all? { |other| other.elements == type.elements }
+
+      type.with(elements: nil)
     end
 
     # Removes a `nil` member from a (possibly union) type, e.g. after a
@@ -309,12 +397,21 @@ module Ovallsp
     def substitute(type, bindings)
       case type
       when TypeParameter then bindings.fetch(type.name, UNKNOWN)
-      when Generic then Generic.new(name: type.name, type_arg: substitute(type.type_arg, bindings))
+      when Generic
+        type.with(type_args: type.type_args.map { |arg| substitute(arg, bindings) },
+                  elements: substitute_elements(type.elements, bindings))
       when Union then normalize_union(type.members.map { |member| substitute(member, bindings) })
       when ProcType
         ProcType.new(parameters: type.parameters.map { |p| substitute(p, bindings) },
                       return_type: substitute(type.return_type, bindings))
       else type
+      end
+    end
+
+    def substitute_elements(elements, bindings)
+      case elements
+      when Array then elements.map { |type| substitute(type, bindings) }
+      when Hash then elements.transform_values { |type| substitute(type, bindings) }
       end
     end
   end

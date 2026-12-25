@@ -58,6 +58,7 @@ module Ovallsp
         @ancestor_cache = {}
         @member_name_cache = {}
         @type_parameter_cache = {}
+        reset_name_caches
         @rbs_environment = nil
         @definition_builder = nil
         @definition_cache = {}
@@ -97,6 +98,7 @@ module Ovallsp
           @ancestor_cache = {}
           @member_name_cache = {}
           @type_parameter_cache = {}
+          reset_name_caches
           @generation += 1
         end
       end
@@ -117,7 +119,8 @@ module Ovallsp
         env.resolve_type_names
       rescue StandardError => e
         diagnostics << { severity: :error, message: "failed to load RBS environment: #{e.message}", location: nil }
-        load_stdlib_only(diagnostics)
+        # What a gem ships must not cost the project its own signatures.
+        bundle_context.to_a.empty? ? load_stdlib_only(diagnostics) : load_environment(workspace_root, nil, diagnostics)
       end
 
       # The libraries come too, or this fallback's own header -- "stdlib
@@ -133,6 +136,16 @@ module Ovallsp
         diagnostics << { severity: :error, message: "failed to load even stdlib-only RBS environment: #{e.message}",
                           location: nil }
         RBS::Environment.new.resolve_type_names
+      end
+
+      # The libraries RBS describes itself.
+      def stdlib_library_names
+        RBS::Repository.new.gems.keys.map(&:to_s).sort
+      rescue StandardError
+        # An empty list is core-only, which is what shipped before this
+        # and is the safe direction. It cannot be silent: `#load` records
+        # a diagnostic when the environment it produces is short.
+        []
       end
 
       # Returns a SignatureMethod (one per symbol_id, packing every RBS
@@ -241,6 +254,14 @@ module Ovallsp
         assertably_declared?(Index::SymbolId.qualify_owner(name))
       end
 
+      # Whether Ruby, its standard library or a gem's signatures declare
+      # `name`: a class other code than the workspace's may add to.
+      def declared_elsewhere?(name)
+        type_name = rbs_type_name(Index::SymbolId.qualify_owner(name))
+        paths = type_name ? declaration_paths(type_name) : []
+        paths.any? { |path| @workspace_root.nil? || !path.start_with?("#{@workspace_root}/") }
+      end
+
       # Every method name (including inherited ones) starting with
       # `prefix`, for completion against a receiver whose type has no
       # source declaration to complete against (Task 013's "RBS/Gem
@@ -267,6 +288,82 @@ module Ovallsp
         end
       rescue StandardError
         []
+      end
+
+      # The declared type of a constant that is not a class -- `ENV`,
+      # `Math::PI`, `RUBY_VERSION` -- or nil when RBS declares none.
+      def constant_type(name)
+        @mutex.synchronize do
+          @constant_type_cache.fetch(name) { @constant_type_cache[name] = compute_constant_type(name) }
+        end
+      end
+
+      def global_names = @mutex.synchronize { @rbs_environment ? @rbs_environment.global_decls.keys.map(&:to_s) : [] }
+
+      def global_type(name)
+        @mutex.synchronize do
+          declared = @rbs_environment&.global_decls&.[](name.to_sym)
+          declared && TypeConverter.convert(declared.decl.type)
+        end
+      rescue StandardError
+        nil
+      end
+
+      # What a type alias such as `int` or `boolish` stands for. nil for a
+      # name that is not an alias.
+      def expand_alias(name)
+        @mutex.synchronize do
+          @alias_cache.fetch(name) { @alias_cache[name] = compute_alias(name) }
+        end
+      end
+
+      # The methods an interface such as `_ToStr` asks for; nil for a name
+      # that is not an interface.
+      def interface_method_names(name)
+        @mutex.synchronize do
+          @interface_cache.fetch(name) { @interface_cache[name] = compute_interface_method_names(name) }
+        end
+      end
+
+      # Whether an absolute constant -- a class, a module, another name for
+      # one, or a value -- is declared.
+      def constant?(name)
+        type_name = rbs_type_name(Index::SymbolId.qualify_owner(name))
+        return false unless type_name && @rbs_environment
+
+        [@rbs_environment.class_decls, @rbs_environment.class_alias_decls,
+         @rbs_environment.constant_decls].any? { |declared| declared.key?(type_name) }
+      end
+
+      # The constants declared directly in `holder` (nil for the top level)
+      # whose name starts with `prefix`, as [name, kind].
+      def constants_under(holder, prefix)
+        names = @mutex.synchronize { (@constants_by_holder ||= group_constants).fetch(holder.to_s, []) }
+        names.select { |name, _| name.downcase.start_with?(prefix.downcase) }
+      end
+
+      # Where a constant is declared, or nil.
+      def declaration_location(name)
+        @mutex.synchronize do
+          type_name = rbs_type_name(Index::SymbolId.qualify_owner(name)) or next nil
+          entry = @rbs_environment&.class_decls&.[](type_name)
+          declaration = entry ? primary_declaration(entry) : @rbs_environment&.constant_decls&.[](type_name)&.decl
+          location_of(declaration&.location)
+        end
+      rescue StandardError
+        nil
+      end
+
+      # The class a class alias (`Mutex = Thread::Mutex`) names, bare.
+      def aliased_class_name(name)
+        @mutex.synchronize do
+          type_name = rbs_type_name(Index::SymbolId.qualify_owner(name))
+          next nil unless type_name && @rbs_environment&.class_alias_decls&.key?(type_name)
+
+          TypeConverter.simple_name(@rbs_environment.normalize_module_name(type_name))
+        end
+      rescue StandardError
+        nil
       end
 
       # Names the interpreter gives *every* object that the signature
@@ -350,6 +447,49 @@ module Ovallsp
 
       private
 
+      def group_constants
+        environment = @rbs_environment or return {}
+        declared = environment.class_decls.map { |name, entry| [name, entry.is_a?(RBS::Environment::ModuleEntry) ? :module : :class] } +
+                   environment.class_alias_decls.keys.map { |name| [name, :class] } +
+                   environment.constant_decls.keys.map { |name| [name, :constant] }
+        declared.group_by { |name, _| name.namespace.to_s.delete_prefix("::").delete_suffix("::") }
+                .transform_values { |names| names.map { |name, kind| [name.name.to_s, kind] } }
+      end
+
+      def reset_name_caches
+        @constants_by_holder = nil
+        @constant_type_cache = {}
+        @alias_cache = {}
+        @interface_cache = {}
+      end
+
+      def compute_constant_type(name)
+        type_name = rbs_type_name(Index::SymbolId.qualify_owner(name))
+        declared = type_name && @rbs_environment&.constant_decls&.[](type_name)
+        declared && TypeConverter.convert(declared.decl.type)
+      rescue StandardError
+        nil
+      end
+
+      def compute_alias(name)
+        type_name = rbs_type_name(Index::SymbolId.qualify_owner(name))
+        declared = type_name && @rbs_environment&.type_alias_decls&.[](type_name)
+        return nil unless declared && declared.decl.type_params.empty?
+
+        TypeConverter.convert(declared.decl.type)
+      rescue StandardError
+        nil
+      end
+
+      def compute_interface_method_names(name)
+        type_name = rbs_type_name(Index::SymbolId.qualify_owner(name))
+        return nil unless type_name && @rbs_environment&.interface_decls&.key?(type_name)
+
+        @definition_builder.build_interface(type_name).methods.keys.map(&:to_s)
+      rescue StandardError
+        nil
+      end
+
       def build_loader(workspace_root, bundle_context, diagnostics)
         loader = RBS::EnvironmentLoader.new
         add_stdlib_libraries(loader)
@@ -387,15 +527,6 @@ module Ovallsp
       # silent empty list.
       def add_stdlib_libraries(loader)
         stdlib_library_names.each { |library| loader.add(library: library, version: nil) }
-      end
-
-      def stdlib_library_names
-        RBS::Repository.new.gems.keys.map(&:to_s).sort
-      rescue StandardError
-        # An empty list is core-only, which is what shipped before this
-        # and is the safe direction. It cannot be silent: `#load` records
-        # a diagnostic when the environment it produces is short.
-        []
       end
 
       # **Where a declaration may be asserted from**: Ruby's own core
@@ -472,6 +603,8 @@ module Ovallsp
         return unless bundle_context
 
         bundle_context.each do |gem_sig_dir|
+          # Read by itself first: one that does not parse is left out alone.
+          RBS::EnvironmentLoader.new(core_root: nil).tap { |own| own.add(path: Pathname(gem_sig_dir)) }.load(env: RBS::Environment.new)
           loader.add(path: Pathname(gem_sig_dir))
         rescue StandardError => e
           diagnostics << { severity: :warning, message: "failed to load Gem RBS at #{gem_sig_dir}: #{e.message}",
@@ -573,8 +706,28 @@ module Ovallsp
           # RBS node rather than reconstructed from the converted type,
           # because the conversion is exactly what loses it.
           declared_return: fn.return_type.to_s,
+          written_parameters: written_parameters(fn),
+          written_block: method_type.block && written_block(method_type.block.type),
           type_parameters: method_type.type_params.map(&:to_s)
         )
+      end
+
+      # Each parameter as RBS writes it, its name included: `?int limit`.
+      def written_parameters(function)
+        parts = function.required_positionals.map(&:to_s) + function.optional_positionals.map { |param| "?#{param}" }
+        parts << "*#{function.rest_positionals}" if function.rest_positionals
+        parts += function.trailing_positionals.map(&:to_s)
+        parts += function.required_keywords.map { |name, param| "#{name}: #{param}" }
+        parts += function.optional_keywords.map { |name, param| "?#{name}: #{param}" }
+        parts << "**#{function.rest_keywords}" if function.rest_keywords
+        parts.map { |part| Overload.unrooted(part) }
+      end
+
+      # `|Elem| U`: what a block is given, and what it is to answer.
+      def written_block(function)
+        given = function.respond_to?(:required_positionals) ? written_parameters(function).join(", ") : ""
+        answer = Overload.unrooted(function.return_type.to_s)
+        [("|#{given}|" unless given.empty?), %w[void untyped top].include?(answer) ? "..." : answer].compact.join(" ")
       end
 
       # `(?)` means "takes anything", so the two *rest* slots carry that and
@@ -602,8 +755,9 @@ module Ovallsp
         )
       end
 
-      def signature_location(method)
-        loc = method.method_types.first&.location
+      def signature_location(method) = location_of(method.method_types.first&.location)
+
+      def location_of(loc)
         return nil unless loc&.buffer
 
         # The other hand-written one (`024.340`). This is a *go to
@@ -739,15 +893,22 @@ module Ovallsp
         false
       end
 
+      def primary_declaration(entry)
+        entry.respond_to?(:primary_decl) ? entry.primary_decl : entry.primary.decl
+      end
+
+      # RBS 3 has `decls`, each around one, where 4 has `each_decl`.
+      def declarations_of(entry)
+        entry.respond_to?(:each_decl) ? entry.to_enum(:each_decl).to_a : entry.decls.map(&:decl)
+      end
+
       # Every file a type is declared in, so provenance is asked once and
       # in one place rather than by each of the three readers that need it.
       def declaration_paths(type_name)
         entry = @rbs_environment&.class_decls&.[](type_name)
         return [] unless entry
 
-        paths = []
-        entry.each_decl { |decl| paths << decl.location&.buffer&.name.to_s }
-        paths.reject(&:empty?)
+        declarations_of(entry).map { |decl| decl.location&.buffer&.name.to_s }.reject(&:empty?)
       rescue StandardError
         []
       end

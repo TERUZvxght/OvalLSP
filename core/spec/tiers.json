@@ -1788,5 +1788,117 @@
       "core"
     ],
     "parallel": true
+  },
+  "spec/ovallsp/diagnostics/everyday_code_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/completion_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/definition_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/hover_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/structure_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/models/source_models_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/block_end_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/library/gem_signatures_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/hidden_calls_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/quick_fix_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/diagnostics/framework_classes_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/partial_locals_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/features/signature_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/semantic/model_queries_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/code_actions/missing_require_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/library/project_ruby_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
   }
 }

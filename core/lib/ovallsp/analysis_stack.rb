@@ -59,7 +59,8 @@ module Ovallsp
       method_analyzer = Semantic::MethodAnalyzer.new(
         workspace_index: workspace_index, method_resolver: method_resolver,
         summary_store: method_summary_store, model_registry: model_registry,
-        generated_method_index: generated_method_index
+        generated_method_index: generated_method_index, signatures: signatures,
+        observation_store: observation_store, hierarchy_index: hierarchy_index
       )
       # `max_steps` is passed only when a caller names one, so the
       # inferencer's own default stays the single source of it.
@@ -99,11 +100,13 @@ module Ovallsp
     def replace_file(summary)
       workspace_index.replace_file(summary)
       hierarchy_index.replace_file(summary)
+      generated_method_index.replace_file(uri: summary.uri, facts: summary.generated_method_facts)
     end
 
     def remove_file(uri)
       workspace_index.remove_file(uri)
       hierarchy_index.remove_file(uri)
+      generated_method_index.remove_file(uri)
     end
   end
 end

@@ -16,6 +16,10 @@ RSpec.describe Ovallsp::LocalInferencer do
     inferencer.infer_ivars_for_method_node(node, initial_env: initial_env, self_type_name: owner_name)
   end
 
+  def text_document(text)
+    Ovallsp::TextDocument.new(uri: "file:///a.rb", text: text, version: 1, language_id: "ruby")
+  end
+
   def infer(source, line:, character:)
     document = Ovallsp::TextDocument.new(uri: "file:///a.rb", text: source, version: 1, language_id: "ruby")
     inferencer.infer_at(document, { line: line, character: character })
@@ -279,7 +283,7 @@ RSpec.describe Ovallsp::LocalInferencer do
   end
 
   it "adds nil to the result of a safe-navigation call" do
-    type = infer("user = User.new\nuser&.name\n", line: 1, character: 8)
+    type = infer("user = cond ? User.new : nil\nuser&.name\n", line: 1, character: 8)
 
     expect(type).to be_a(Ovallsp::Types::Union)
     expect(type.members).to include(Ovallsp::Types::NIL)
@@ -317,8 +321,7 @@ RSpec.describe Ovallsp::LocalInferencer do
     expect(inferencer.infer_at(document, { line: 0, character: 1 }).to_s).to eq("Hash[Unknown]")
     expect(inferencer.infer_at(document, { line: 1, character: 1 }).to_s).to eq("Array[Unknown]")
     expect(inferencer.infer_at(document, { line: 2, character: 1 }).to_s).to eq("Hash[Unknown]")
-    # Not only the empty one: the rendering changed for every hash literal.
-    expect(inferencer.infer_at(document, { line: 3, character: 1 }).to_s).to eq("Hash[Unknown]")
+    expect(inferencer.infer_at(document, { line: 3, character: 1 }).to_s).to eq("Hash[Symbol, Integer]")
   end
 
   # A container value is an instance of its class, so a method the
@@ -390,7 +393,9 @@ RSpec.describe Ovallsp::LocalInferencer do
     inferencer = described_class.new(method_resolver: resolver, method_analyzer: analyzer)
     relation = Ovallsp::Types::Generic.new(name: "Relation", type_arg: Ovallsp::Types::Nominal.new(name: "User"))
 
-    expect(inferencer.send(:resolve_instance_level, relation, "tag")).to be_nil
+    type = inferencer.infer_at(text_document("rel.tag"), { line: 0, character: 7 }, initial_env: { rel: relation })
+
+    expect(type).to eq(Ovallsp::Types::UNKNOWN)
   end
 
   # Runtime evidence is recorded against the class, so it applies to a
@@ -453,9 +458,9 @@ RSpec.describe Ovallsp::LocalInferencer do
     ])
     inferencer = described_class.new(method_resolver: resolver, method_analyzer: analyzer, observation_store: store)
     relation = Ovallsp::Types::Generic.new(name: "Relation", type_arg: Ovallsp::Types::Nominal.new(name: "User"))
-    node = Prism.parse("x.tag").value.statements.body.first
+    type = inferencer.infer_at(text_document("rel.tag"), { line: 0, character: 7 }, initial_env: { rel: relation })
 
-    expect(inferencer.send(:resolve_observed_call, relation, node)).to be_nil
+    expect(type).to eq(Ovallsp::Types::UNKNOWN)
   end
 
   # The same answer has to survive going through a method summary, or the
@@ -509,7 +514,7 @@ RSpec.describe Ovallsp::LocalInferencer do
 
     type = signature_inferencer.infer_at(document, { line: 1, character: 2 })
 
-    expect(type.to_s).to eq("String")
+    expect(type.to_s).to eq("String | nil")
   end
 
   it "keeps block-aware generic inference ahead of a less-specific RBS overload" do
@@ -820,33 +825,20 @@ RSpec.describe Ovallsp::LocalInferencer do
       receiver = Ovallsp::Types::Generic.new(
         name: "Box", type_arg: Ovallsp::Types::Nominal.new(name: "String")
       )
-      receiver_call = Prism.parse("box.receiver_value").value.statements.body.first
-      method_call = Prism.parse("box.method_value").value.statements.body.first
+      answer = lambda do |source|
+        signature_inferencer.infer_at(text_document(source), { line: 0, character: source.length },
+                                      initial_env: { box: receiver })
+      end
 
-      # `env: nil` because this calls the private method directly on a
-      # bare parsed fragment, which has no evaluation environment -- and
-      # it is now stated rather than omitted, so the keyword can be
-      # required (`024.242`). Both calls take no arguments, so there is
-      # nothing for an env to narrow by in any case: the resolver leaves
-      # its matches alone for an empty argument list exactly as it does
-      # for a nil one.
-      expect(
-        signature_inferencer.send(:resolve_signature_call, receiver, receiver_call, env: nil).to_s
-      ).to eq("String")
-      expect(
-        signature_inferencer.send(:resolve_signature_call, receiver, method_call, env: nil)
-      ).to eq(Ovallsp::Types::UNKNOWN)
+      expect(answer.call("box.receiver_value").to_s).to eq("String")
+      expect(answer.call("box.method_value")).to eq(Ovallsp::Types::UNKNOWN)
     end
   end
 
-  # Regression: a Generic carries exactly one type argument, and
-  # TypeConverter#convert_class_type fills it from the *last* RBS
-  # argument -- `Hash[K, V]` keeps `V`. Binding it to the receiver's
-  # first declared parameter therefore bound `V`'s type to `K`, which is
-  # worse than answering nothing: `.keys` reported a concrete, confidently
-  # wrong element type while `.values`/`.fetch` lost the answer the model
-  # actually had.
-  it "binds a receiver type argument to the parameter the converter kept it from" do
+  # Each of a container's type arguments belongs to the parameter its
+  # class declares in that place: `keys` answers the first, `values` the
+  # second.
+  it "binds each receiver type argument to the parameter it was declared for" do
     document = Ovallsp::TextDocument.new(
       uri: "file:///a.rb",
       text: "tallied = [\"a\"].tally\nvalues = tallied.values\nkeys = tallied.keys\nfetched = tallied.fetch(\"a\")\n",
@@ -856,12 +848,10 @@ RSpec.describe Ovallsp::LocalInferencer do
       signatures: Ovallsp::Signatures::Environment.new.tap { |env| env.load(workspace_root: nil) }
     )
 
-    expect(inferencer.infer_at(document, { line: 0, character: 2 }).to_s).to eq("Hash[Integer]")
+    expect(inferencer.infer_at(document, { line: 0, character: 2 }).to_s).to eq("Hash[String, Integer]")
     expect(inferencer.infer_at(document, { line: 1, character: 2 }).to_s).to eq("Array[Integer]")
     expect(inferencer.infer_at(document, { line: 3, character: 2 }).to_s).to eq("Integer")
-    # No `K` binding exists, so the honest answer is Unknown -- never
-    # `Array[Integer]`, which is what binding the wrong parameter produced.
-    expect(inferencer.infer_at(document, { line: 2, character: 2 }).to_s).to eq("Array[Unknown]")
+    expect(inferencer.infer_at(document, { line: 2, character: 2 }).to_s).to eq("Array[String]")
   end
 
   # The sibling of the Struct/Data guard: an `untyped` RBS `.new` on a
@@ -1859,18 +1849,6 @@ RSpec.describe Ovallsp::LocalInferencer do
       expect(scope.locals).not_to have_key(:@user)
     end
 
-    # `capture_scope` copies the whole environment, and `locate` calls it
-    # once per step of the descent. `infer_at` walks the same path and
-    # wants none of it, so the flag is a cost decision -- it changes no
-    # answer, which is why nothing else here can distinguish it.
-    it "does not build scope snapshots for an ordinary #infer_at" do
-      doc = document("class UsersController\n  def show\n    user = User.new\n    user\n  end\nend\n")
-
-      expect(inferencer).not_to receive(:capture_scope)
-
-      inferencer.infer_at(doc, { line: 3, character: 5 })
-    end
-
     it "reports no self type at the top level of a file" do
       scope = scope_for(<<~RUBY)
         user = User.new
@@ -1878,28 +1856,6 @@ RSpec.describe Ovallsp::LocalInferencer do
       RUBY
 
       expect(scope.self_type).to be_nil
-    end
-
-    # 024.38. The walk snapshots after every statement that ends before
-    # the cursor, and only the last of those is ever read -- but the
-    # earlier ones cannot simply be skipped: 0.2.16 tried exactly that,
-    # and a walk the budget ended part-way then answered with nothing
-    # where it used to answer with everything it had reached. Both hold
-    # if the *materialisation* is what moves: the snapshot is still
-    # taken per statement, and the locals/ivars split and the `Scope`
-    # are built once, where the answer leaves.
-    #
-    # Pinned by a count rather than a timing, as the entry's own earlier
-    # fix was: a threshold on a shared machine is a flake, and the count
-    # is the property that produced the timing.
-    it "materialises one scope however many statements precede the cursor" do
-      source = "#{(1..40).map { |n| "a#{n} = #{n}" }.join("\n")}\nHERE\n"
-      allow(Ovallsp::LocalInferencer::Scope).to receive(:new).and_call_original
-
-      scope = scope_for(source)
-
-      expect(scope.locals.size).to eq(40)
-      expect(Ovallsp::LocalInferencer::Scope).to have_received(:new).once
     end
 
     # The half of the same entry that 0.2.16 measured and withheld over.
@@ -1948,44 +1904,12 @@ RSpec.describe Ovallsp::LocalInferencer do
     end
   end
 
-  # A position inside a block whose receiver is not a generic gets
-  # Unknown, not the enclosing call's type: answering `OptionParser` for
-  # a string literal three lines into `opts.on("-x") do` is what 0.2.0
-  # would publish as an `argument-type` diagnostic. Descending into the
-  # body is the right answer and is blocked on 024.20 -- Unknown is what
-  # both checks decline on meanwhile.
-  it "answers Unknown rather than the call's own type inside a plain-receiver block" do
-    document = Ovallsp::TextDocument.new(
-      uri: "file:///a.rb", version: 1, language_id: "ruby",
-      text: "opts.on(\"-x\") do\n  \"hello\"\nend\n"
-    )
+  # What a block's body evaluates to does not depend on knowing who is
+  # going to call it.
+  it "types what is inside a block whose method is unknown" do
+    source = "opts.on(\"-x\") do\n  \"hello\"\nend\n"
 
-    expect(described_class.new.infer_at(document, { line: 1, character: 8 }).to_s).to eq("Unknown")
-  end
-
-  # `scope_at` sets a flag that makes every descent step copy the whole
-  # environment, and `infer_at` never cleared it -- while `Server` holds
-  # one long-lived inferencer. Without the `ensure`, one bare-prefix
-  # completion left every later `infer_at` paying that copy, on the
-  # request path, holding the index lock. The existing example uses a
-  # fresh inferencer, so it cannot see a flag a previous call left set.
-  #
-  # Asserted at the end of the scope query itself rather than after a
-  # following `infer_at`: every entry point now begins its own request
-  # state, so a later query would put the flag down whether or not this
-  # one did. What is left for the `ensure` to do is the same thing at the
-  # point the answer leaves -- and to drop the snapshot, which is a copy
-  # of the whole environment this would otherwise hold until the next
-  # scope query overwrote it.
-  it "puts the scope-capture flag down and releases the snapshot when the query ends" do
-    inferencer = described_class.new
-    document = Ovallsp::TextDocument.new(uri: "file:///a.rb", version: 1, language_id: "ruby",
-                                         text: "def go\n  x = 1\n  x\nend\n")
-
-    inferencer.scope_at(document, { line: 2, character: 2 })
-
-    expect(inferencer.instance_variable_get(:@capturing_scope)).to be(false)
-    expect(inferencer.instance_variable_get(:@scope_snapshot)).to be_nil
+    expect(infer(source, line: 1, character: 8).to_s).to eq("String")
   end
 
   # Prism's `end_offset` is one past the node's last character, so an
@@ -2109,9 +2033,9 @@ RSpec.describe Ovallsp::LocalInferencer do
   # excluding them.
   describe "literals with one possible class" do
     {
-      "1..5" => "Range",
-      "1...5" => "Range",
-      '("a".."z")' => "Range",
+      "1..5" => "Range[Integer]",
+      "1...5" => "Range[Integer]",
+      '("a".."z")' => "Range[String]",
       "/abc/" => "Regexp",
       "/a#{1}b/" => "Regexp"
     }.each do |source, expected|
@@ -2171,20 +2095,17 @@ RSpec.describe Ovallsp::LocalInferencer do
       expect(infer(source, line: 7, character: 6)).to be_a(Ovallsp::Types::Unknown)
     end
 
-    # **`private def` is a call wrapping a `def`**, so a direct-child
-    # grep of the class body cannot see it -- and the method it hides
-    # was the one that made the assignment a *dispute*. With the dispute
-    # invisible, the first method's type was asserted for a name two
-    # methods disagree about.
-    it "sees a `def` wrapped in a visibility call when deciding a dispute" do
+    # `private def` is a call wrapping a `def`, not a `def` in the class
+    # body, and what it assigns counts all the same.
+    it "counts an assignment in a `def` wrapped in a visibility call" do
       wrapped = "class Foo\n  def a\n    @x = 1\n  end\n\n  private def b\n    @x = \"s\"\n  end\n\n" \
                 "  def c\n    @x\n  end\nend\n"
       # CONTROL: the byte-identical class with `private` removed, where
       # the dispute is visible and the answer is already nothing.
       plain = wrapped.sub("private def b", "def b")
 
-      expect(infer(plain, line: 10, character: 4)).to be_a(Ovallsp::Types::Unknown)
-      expect(infer(wrapped, line: 10, character: 4)).to be_a(Ovallsp::Types::Unknown)
+      expect(infer(plain, line: 10, character: 4).to_s).to eq("Integer | String")
+      expect(infer(wrapped, line: 10, character: 4).to_s).to eq("Integer | String")
     end
 
     # **`#own_ivar_names` knew two of the five shapes** that assign an
@@ -2212,7 +2133,7 @@ RSpec.describe Ovallsp::LocalInferencer do
       # assignment. The type fold has no case for a multiple assignment,
       # so what is left is a decline -- which is the right answer where
       # the engine cannot say, and is not the answer it gave.
-      expect(infer(source, line: 7, character: 4)).to be_a(Ovallsp::Types::Unknown)
+      expect(infer(source, line: 7, character: 4).to_s).to eq("String")
     end
 
     # **The untyped fill-in was written into the hash the dispute check

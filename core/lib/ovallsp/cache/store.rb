@@ -164,10 +164,15 @@ module Ovallsp
         0.0
       end
 
+      # Where Library::Store keeps what it read of installed gems, which no
+      # one workspace owns.
+      GEMS_DIRECTORY = "gems"
+
       def self.prune_workspaces(cache_root, current)
         current_scope = File.dirname(current)
         children_of(cache_root).each do |path|
           next unless File.directory?(path)
+          next if File.basename(path) == GEMS_DIRECTORY # which prunes itself
 
           # Every scope, including the one being opened and the ones this
           # sweep decides to keep. `ensure_directory` only tightens the

@@ -2,7 +2,8 @@
 
 module Ovallsp
   module Diagnostics
-    # Task 064: severity may reduce an existing check, never enable one.
+    # What each check is worth reporting as. Anything may be set to any
+    # severity, a check that is off by default included.
     # No setters or caller-owned maps: a calculation keeps this snapshot
     # even when the server replaces its current configuration.
     class Configuration
@@ -13,13 +14,18 @@ module Ovallsp
         "unknown-route-helper" => :warning,
         "argument-count" => :warning,
         "argument-type" => :warning,
-        "unassigned-ivar" => :warning
+        "private-method" => :warning,
+        "undefined-name" => :warning,
+        "unresolved-constant" => :warning,
+        "unassigned-ivar" => :warning,
+        # Ruby code leaves most of these unchecked on purpose, so it is for
+        # whoever wants to be told.
+        "possible-nil" => :none
       }.freeze
       SEVERITY_NAMES = {
         "error" => :error, "warning" => :warning, "information" => :information,
         "hint" => :hint, "none" => :none
       }.freeze
-      SEVERITY_RANK = { error: 0, warning: 1, information: 2, hint: 3, none: 4 }.freeze
 
       attr_reader :mode, :severities
 
@@ -30,10 +36,8 @@ module Ovallsp
         if severities.is_a?(Hash)
           severities.each do |code, value|
             code = code.to_s
-            baseline = DEFAULT_SEVERITIES[code]
             severity = SEVERITY_NAMES[value]
-            next unless baseline && severity
-            next if SEVERITY_RANK.fetch(severity) < SEVERITY_RANK.fetch(baseline)
+            next unless DEFAULT_SEVERITIES.key?(code) && severity
 
             normalized[code] = severity
           end
@@ -45,6 +49,11 @@ module Ovallsp
 
       def ==(other)
         other.is_a?(Configuration) && mode == other.mode && severities == other.severities
+      end
+
+      # Whether possibly-nil receivers are worth looking for.
+      def nil_checked?
+        severities.fetch("possible-nil") { mode == :strict ? :warning : DEFAULT_SEVERITIES["possible-nil"] } != :none
       end
 
       def apply(findings, budget: nil)

@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../features/completion_data"
+
 module Ovallsp
   module Semantic
     # Candidates for a bare prefix -- what to offer when the user has typed
@@ -16,7 +18,11 @@ module Ovallsp
     # So this class is mostly ranking and bounding, and the ordering rule is
     # a single idea -- offer what is *closest to the cursor* first:
     #
-    #   locals -> methods on self -> workspace constants -> Kernel
+    #   locals -> methods on self, keywords -> constants -> Kernel
+    #
+    # and among constants, those the cursor can name as they are before
+    # those of the workspace that need their namespace written, which is
+    # what picking one of them inserts.
     #
     # with a hard cap and `isIncomplete` when it bites, so the editor
     # re-asks as the prefix narrows instead of filtering a truncated list
@@ -46,6 +52,10 @@ module Ovallsp
       KIND_FUNCTION = 3
       KIND_VARIABLE = 6
       KIND_CLASS = 7
+      KIND_MODULE = 9
+      KIND_KEYWORD = 14
+      KIND_CONSTANT = 21
+      CONSTANT_ICONS = { class: KIND_CLASS, module: KIND_MODULE, constant: KIND_CONSTANT }.freeze
 
       # The kinds that mean "something you can call here". Two sources
       # answer with them and label the same method differently, so the
@@ -69,26 +79,26 @@ module Ovallsp
 
       Result = Data.define(:items, :incomplete)
 
-      def initialize(query_service:, workspace_index:)
+      def initialize(query_service:, workspace_index:, constant_names: nil)
         @query_service = query_service
+        @constant_names = constant_names
         @workspace_index = workspace_index
       end
 
       # `prefix` is what the user has typed so far, with no receiver in
-      # front of it. An empty prefix returns nothing: there is no signal in
-      # it, and answering with the workspace is the failure mode this class
-      # exists to avoid.
-      def items(document:, position:, prefix:, initial_env: {})
-        return Result.new(items: [], incomplete: false) if prefix.to_s.empty?
-
+      # front of it. An empty one is answered with what the surrounding
+      # code itself names, not with the workspace: there is no signal in it.
+      # `inherited` names the variables the class's ancestors assign.
+      def items(document:, position:, prefix:, nesting: [], initial_env: {}, inherited: [])
         # `initial_env` is the ERB view seed -- the controller's ivars,
         # which the template's own body does not assign. Every `type_at`
         # caller passes it, and this one could not: `scope_at` had no
         # parameter for it, so `@` in a view offered nothing while
         # hovering the same name answered its type.
         scope = @query_service.scope_at(document, position, initial_env: initial_env)
-        candidates = locals(scope, prefix) + ivars(scope, prefix) + self_methods(scope, prefix)
-        candidates += constants(prefix) + kernel_methods(prefix) if prefix.length >= MIN_PREFIX_FOR_WORKSPACE
+        candidates = locals(scope, prefix) + ivars(scope, inherited, prefix) + self_methods(scope, prefix)
+        candidates += keywords(prefix) if prefix.length >= MIN_PREFIX_FOR_WORKSPACE
+        candidates += constants(prefix, nesting) + kernel_methods(prefix) if prefix.length >= MIN_PREFIX_FOR_WORKSPACE
 
         # One line per name *per kind*. A name can be in more than one
         # source -- `local_variables` is Kernel's and is also callable on
@@ -143,7 +153,7 @@ module Ovallsp
         scope.locals.filter_map do |name, type|
           next unless matches?(name, prefix)
 
-          { label: name, kind: KIND_VARIABLE, detail: type.to_s, __group: GROUP_LOCAL }
+          { label: name, kind: KIND_VARIABLE, detail: Types.display(type), __group: GROUP_LOCAL }
         end
       end
 
@@ -151,11 +161,11 @@ module Ovallsp
       # moment you type the sigil". The names come from the whole
       # class, not only the method being edited -- an ivar assigned in
       # `setup` and read in `use` is the shape this is for.
-      def ivars(scope, prefix)
-        scope.ivars.filter_map do |name, type|
+      def ivars(scope, inherited, prefix)
+        inherited.to_h { |name| [name, Types::UNKNOWN] }.merge(scope.ivars).filter_map do |name, type|
           next unless matches?(name, prefix)
 
-          { label: name, kind: KIND_VARIABLE, detail: type.to_s, __group: GROUP_LOCAL }
+          { label: name, kind: KIND_VARIABLE, detail: Types.display(type), __group: GROUP_LOCAL }
         end
       end
 
@@ -170,8 +180,11 @@ module Ovallsp
       def self_methods(scope, prefix)
         return [] unless scope.self_type
 
-        @query_service.members_of(scope.self_type, prefix: prefix).map do |member|
-          { label: member.name, kind: KIND_METHOD, detail: member.detail&.to_s, __group: GROUP_SELF_METHOD }
+        members = @query_service.members_of(scope.self_type, prefix: prefix)
+        members = members.select { |member| member.origin == :source } if prefix.empty?
+        members.map do |member|
+          { label: member.name, kind: KIND_METHOD, detail: member.detail && Types.display(member.detail),
+            data: Features::CompletionData.of_method(scope.self_type, member.name), __group: GROUP_SELF_METHOD }
         end
       end
 
@@ -185,21 +198,50 @@ module Ovallsp
       # group documented as constants.
       CONSTANT_KINDS = %i[class module constant].freeze
 
-      def constants(prefix)
-        seen = {}
+      KEYWORDS = %w[
+        BEGIN END alias and begin break case class def defined? do else elsif end ensure false for if in module next
+        nil not or redo rescue retry return self super then true undef unless until when while yield
+        __FILE__ __LINE__ __method__ __dir__
+      ].freeze
+
+      def keywords(prefix)
+        KEYWORDS.select { |word| word.start_with?(prefix) }
+                .map { |word| { label: word, kind: KIND_KEYWORD, __group: GROUP_SELF_METHOD } }
+      end
+
+      def constants(prefix, nesting)
+        return [] if prefix.start_with?("@")
+
+        seen = visible_constants(prefix, nesting)
         @workspace_index.prefix_search(prefix, limit: MAX_ITEMS * 4, kinds: CONSTANT_KINDS).each do |symbol_id|
           name = symbol_id.name.to_s.split("::").last
-          seen[name] ||= { label: name, kind: KIND_CLASS, detail: symbol_id.name.to_s, __group: GROUP_CONSTANT }
+          path = Index::SymbolId.bare_name([symbol_id.kind == :constant ? symbol_id.owner : nil, symbol_id.name].compact.join("::"))
+          seen[name] ||= { label: name, kind: CONSTANT_ICONS.fetch(symbol_id.kind), detail: symbol_id.name.to_s,
+                           insertText: path, data: { constant: path }, __group: GROUP_CONSTANT }
         end
         seen.values
+      end
+
+      def visible_constants(prefix, nesting)
+        return {} unless @constant_names
+
+        @constant_names.visible(prefix, nesting: nesting).to_h do |entry|
+          [entry.name, PrefixCompletion.constant_item(entry).merge(__group: GROUP_CONSTANT)]
+        end
+      end
+
+      def self.constant_item(entry)
+        { label: entry.name, kind: CONSTANT_ICONS.fetch(entry.kind), detail: "::#{entry.path}", data: { constant: entry.path } }
       end
 
       # So `pu` offers `puts`. Kernel is what a receiverless call falls
       # back to in Ruby, which makes it the last honest source rather than
       # an arbitrary one.
       def kernel_methods(prefix)
-        @query_service.members_of(Types::Nominal.new(name: "Kernel"), prefix: prefix).map do |member|
-          { label: member.name, kind: KIND_FUNCTION, detail: member.detail&.to_s, __group: GROUP_KERNEL }
+        kernel = Types.core("Kernel")
+        @query_service.members_of(kernel, prefix: prefix).map do |member|
+          { label: member.name, kind: KIND_FUNCTION, detail: member.detail&.to_s,
+            data: Features::CompletionData.of_method(kernel, member.name), __group: GROUP_KERNEL }
         end
       end
     end

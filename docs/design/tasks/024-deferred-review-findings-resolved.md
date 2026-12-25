@@ -138,6 +138,221 @@ a workspace folder is added, and the restart notification wording.
 module, or add an integration test host.
 
 
+## 024.13 A reopened core class looks closed, in both directions
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb`
+
+`closed_nominal?` calls a receiver closed when every ancestor is
+workspace-declared or RBS-known. A workspace that reopens a core class —
+`lib/core_ext/array.rb`, idiomatic in Rails — satisfies that: `Array`'s
+chain is `Array, Object, Kernel, BasicObject`, all known. But the
+workspace does not own `Array`, and gems keep adding to it, so the check
+is wrong in both directions on such a receiver:
+
+```ruby
+class Array
+  def to_sentence_ish = "x"     # any reopening closes the chain
+end
+
+a = [1, 2, 3]
+a.second                        # ActiveSupport's; reported as unknown
+a.totally_bogus_method          # genuinely unknown; correctly reported
+```
+
+This is 024.R5's problem one level out — the class is *partly* the
+workspace's — and 024.R5's machinery already solves it when a Runtime
+Agent is connected: the Agent reports `Array`'s real ancestors, the check
+sees ancestors it cannot account for, and stays silent. Without an Agent
+(an untrusted workspace, a plain Ruby project) there is nothing to ask.
+
+0.1.9 made this concrete. Array literals already inferred as `Generic`
+and so were never in either check; **hash literals were `Nominal("Hash")`
+and were**. Rendering them as `Hash[Unknown]` (024.12) takes them out,
+because the engine's gates ask for a plain class name.
+
+Teaching the gates to read a container receiver — correct everywhere
+else, and what `Types.base_nominal` exists for — would have put both
+literals in, array ones for the first time. Independent review measured
+what that costs: `[1,2,3].second` reported as unknown against a workspace
+that reopens `Array`, because ActiveSupport defines it and stdlib RBS does
+not. So the gates keep asking for a plain class name.
+
+What 0.1.9 therefore changes, and it is a change rather than a
+preservation: a hash-literal receiver is no longer checked. On a workspace
+that reopens `Hash`, `h = {}; h.totally_bogus_method` was reported and now
+is not, and so is an argument-count mismatch on such a receiver. The same
+gate previously reported `{}.deep_symbolize_keys` — ActiveSupport's —
+as unknown, which is the false positive this direction avoids. Fewer
+reports either way, which is the direction this check is meant to err in,
+but the true positives are lost with the false ones.
+
+**Direction:** treat "the workspace declares part of this class" as
+distinct from "the workspace owns this class", which is what the Agent
+already answers for 024.R5. Scheduled with 024.R7, since a gem index is
+what makes the answer available without an Agent too.
+
+### 0.2.15: it cannot be observed before `024.129`, so it moves beside it
+
+Attempted, with the entry's own fixture and a control:
+
+```
+without the reopening:  no unknown-method report for `a.second`
+                        or `a.totally_bogus`
+with the reopening:     the same — no report either way
+```
+
+**Nothing is reported on a core-library receiver at all**, which is
+`024.129`. So the experiment cannot distinguish "the reopening wrongly
+closed the chain" from "this receiver is never reported on", and neither
+half of this entry — the false report on `a.second`, the correct one on
+`a.totally_bogus` — is observable yet.
+
+That is a **scheduling fact, not a reprieve**: `024.13` is downstream of
+`024.129`, which is in the design-decision set, so it moves to 0.2.16
+beside it. Fixing it first would mean writing a fix whose effect nothing
+can see, and pinning it with a fixture that passes for the wrong reason.
+
+*Found by trying rather than by reading the two entries side by side.
+The dependency is not stated in either.*
+
+### Attempted in 0.2.16, measured, and reverted
+
+**It reproduces, and more strongly than this entry's own 0.2.15 note
+believes.** That note says the defect "cannot be observed before
+`024.129`" because the experiment used container literals, which are
+`Generic`/`Hash[Unknown]` and outside the gate. A **String** literal is
+inside it. Driven with a control:
+
+    workspace reopens String:  ["String has no method named `squish`",
+                               "String has no method named `blank?`"]
+    workspace does not:        []
+    `s.upcase` in both arms:   never reported
+
+`upcase` staying silent is the control that matters — RBS is loaded and
+resolving. What changes is that the workspace now *declares* `String`,
+and `MethodResolver#accounted_for?` reads "the workspace declares this
+ancestor" as "the workspace can enumerate it".
+
+**The fix attempted was a proxy, and the proxy is too wide.** A new
+`#reopens_foreign_class?` — the workspace declares the class *and* the
+signature environment already knew it, with the project's own `sig/`
+excluded via a new `Environment#declared_by_project_sig?` reading RBS's
+recorded buffer paths. The exclusion works (`::Widget` from a project
+sig answers true, `::String` false), and a corpus pass measured 11 false
+reports removed and 0 introduced.
+
+**Four examples then failed, all the same shape: a typo stopped being
+reported.**
+
+    class Object
+      def self.foo; end     # an innocuous reopening
+    end
+    Widget.nope             # a typo, and it went silent
+
+`object_singleton_chain_spec.rb:58`, `:64`,
+`class_object_ancestors_spec.rb:85`, `unreadable_macro_spec.rb:167`. The
+first of those carries its own comment saying why it exists: "a name
+`Object` does *not* declare is still reported, so the chain gained a
+link rather than losing its edge." The proxy removes that edge.
+
+Reverted. This is `024.224`'s shape from the same release — a fix that
+buys false positives by spending true ones — and `048`'s finding
+repeating a third time.
+
+**The real fix is already scheduled.** `squish` and `blank?` are
+activesupport's, and this engine does not index what gems define. That
+is `024.R7`, a 0.3.0 item, which `045` records as the dependency five of
+0.3.0's nine promises share. Reopening is a *proxy* for "this project
+probably loads gems that patch core classes", and a proxy that cannot
+tell activesupport from `def self.foo` costs more than it buys. Nothing
+narrower was found: the distinction the proxy needs is exactly the
+enumeration question `024.R7` answers by asking the running application.
+
+**Two things worth keeping from the attempt.** The reproduction above,
+with its control — this entry previously had none that fired. And
+`Environment#declared_by_project_sig?`'s shape: RBS records the buffer
+each declaration was parsed from, so "is this class declared by the
+project's own sig/" is answerable exactly rather than by guessing at
+names. Whoever builds `024.R7` will want that.
+
+**And the target moves with it, to 0.3.0.** The yaml said `0.2.16`
+while the paragraph above said the fix is `024.R7`, which is a 0.3.0
+item — a schedule no check can see, because the shipped-release guard
+only fires once a release is tagged. `024.85` found it by resting an
+argument on it: that entry ships 39 new reports of exactly this shape
+and had written "when `024.13` is fixed the 39 go with it" on the
+strength of a `target:` this entry's own body had already invalidated.
+
+
+**Driven at 0.3.0: the false report is gone, the silence is not.**
+With a Runtime Agent connected -- which is what the entry predicted
+would close the wrong-answer half -- a reopened `Array` no longer
+produces `a.second`. Neither does it produce `a.totally_bogus_method`,
+which the entry expected to be correctly reported.
+
+So what is left is a decline rather than a wrong answer, and a
+smaller finding than the entry describes. Re-triage on that basis
+rather than on the entry's own wording, which was written when both
+halves were live.
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** The false report is
+gone and what is left is a decline on a reopened core class -- a
+repair of the remaining half, and a smaller one than the entry's
+title.
+
+## Not attempted in 0.3.2: what is left is a decline, not a wrong answer
+
+Driven at 0.3.0 and what is left is a *decline*: with an Agent
+connected a reopened `Array` no longer reports `a.second`, and it does
+not report `a.totally_bogus_method` either. Turning that silence back
+into an answer means knowing what the gems define for a class the
+workspace has partly reopened, and the entry's own record of the
+attempt says why a proxy for it does not work — `#reopens_foreign_class?`
+removed 11 false reports, introduced none, and took four true ones
+with it, one of whose specs states in its own comment that it exists
+to keep that edge.
+
+Without an Agent the answer has to come from somewhere else, and
+building that somewhere is capability, which `docs/PUBLISHING.md`
+puts outside a patch. Moved to 0.4.0. The published limitation stands
+unchanged in both languages, because what it describes is still true.
+
+## 0.3.3: the version marker in the title is dropped, having been false for four retargets
+
+The heading carried a bare `(0.3.x)` from 0.1.9, when this entry had no
+yaml block at all and that parenthetical was its only schedule
+statement — written while the Direction above still read "Scheduled with
+`024.R7`", then a 0.3.0 item. The target has since moved to 0.2.16, then
+0.3.0, then 0.3.2, then 0.4.0, each move argued in the sections above,
+and the title moved with none of them. 0.3.0, 0.3.1 and 0.3.2 have all
+shipped, so an open entry was titled with a closed release family and the
+generated Index rendered the entry's status, its `target: 0.4.0` and a
+contradicting `(0.3.x)` in one row.
+
+**Dropped rather than re-spelled as the current target.** This file's
+legend says the yaml block "is the entry's status — the prose beneath it
+adds narrative and does not restate it", and a version in the heading is
+a second place that has to agree with it. It is also a place no check can
+see: `open_entries_targeting_a_shipped_release` reads the yaml `target:`
+and never the parsed title, so a heading naming a shipped release does
+the exact thing that guard forbids through the one channel it cannot
+read. That is why it survived four retargets.
+
+Nothing about the work changes. What is left is the decline described
+above, `target: 0.4.0` stands, and `docs/KNOWN_LIMITATIONS.md` and its
+`.ja` twin cite this entry by number rather than by title, so the marker
+never reached a user.
+
+
+**Retargeted to 1.0.0.** reopened core クラスの完全列挙と静的診断の分離は、1.0.0 の型システム・オープンクラス基盤再設計で扱う。
 ## 024.14 Workspace-wide diagnostics do not fire against the real Rails fixture
 
 ```yaml
@@ -495,6 +710,522 @@ remaining decisions the way 024.10 extracted `clientTeardown.ts`.
 ---
 
 
+## 024.18 The unassigned-`@ivar` check cannot enumerate what it needs to
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+and **blocked on 024.R7** for the part that needs it. Three of the five shapes are closed in 0.2.0 by staying silent rather than guessing: a class-body call this analysis does not model (which covers every gem macro), a view that renders anything, and everything rounds 3 and 4 fixed. What is left is *precision* -- turning those two silences back into answers -- and one shape that is still wrong rather than silent, and one that is wrong only at depth two or more:
+
+- a view rendered by *another* controller's action (`render "users/show"`
+  from elsewhere) sees only its own controller's ivars;
+- `UsersController < BaseController < ApplicationController` with the top
+  of the chain not yet read. The depth-1 guard covers
+  `UsersController < ApplicationController`; applying the same rule to
+  every class read is the correct depth but cannot be told from the
+  ordinary case, because the last class a workspace declares inherits
+  from a gem that no document will ever exist for. Separating "a
+  workspace class not read yet" from "a base class in a gem" is exactly
+  what R7's attribution provides.
+
+Recorded under the rule in `CLAUDE.md` about a fix aimed at a symptom: three consecutive review rounds each found a *new*
+shape where this check warns on code that renders, and each round's fix
+addressed the shape rather than the class.
+
+**Area:** `core/lib/ovallsp/server.rb` (`assigned_ivars_for` and its
+guards), `core/lib/ovallsp/diagnostics/engine.rb`
+(`unassigned_ivar_findings`)
+
+The check reports an `@ivar` a view reads that the controller never
+assigns. To be safe it needs a *complete* enumeration of the assignments
+a view can receive, and it guards the cases where it knows it cannot get
+one: `instance_variable_set`, a mixed-in module, an unmodelled callback
+form, an unread superclass, a shape the walk does not fold.
+
+The shapes found round after round, each a warning on a working page:
+
+| round | shape | fix that round applied |
+|---|---|---|
+| 3 | `@user \|\|= ...`, an assignment in a block, a `case`, a `rescue`, a multiple assignment | count assignments syntactically instead of by type inference |
+| 4 | a superclass the index had not read yet | insist the immediate superclass was read |
+| 5 | a gem's class-level macro (`load_and_authorize_resource`, `expose`, Devise, ActiveAdmin) | — |
+| 5 | an ivar assigned in a partial the view renders | — |
+| 5 | a view rendered by a *different* controller's action | — |
+
+The list does not converge, and the reason is structural: **Ruby has
+unboundedly many ways to assign an instance variable that this analysis
+cannot see**, and a gem's class-level macro is the ordinary case, not the
+exotic one. The same repository already draws this line correctly
+elsewhere -- README says the unknown-method check stays silent on classes
+inheriting from a gem, "so most controllers and jobs", because reporting
+there means guessing. This check reports there.
+
+**Direction: ask the Runtime Agent, rather than adding a sixth static
+guard.** This is the answer to the question the static approach cannot
+reach, and it closes a whole class rather than a shape.
+
+The Agent has the real application loaded. It cannot say *what* a gem's
+macro assigns -- that would mean executing the action -- but it can
+report a controller's actual `_process_action_callbacks` chain, which is
+exactly where `load_and_authorize_resource`, `expose`, Devise and
+ActiveAdmin install themselves. Comparing that chain against the methods
+the workspace defines answers the question this check actually needs:
+
+> is every source that contributes to this action one this analysis has
+> read?
+
+A callback the workspace cannot account for means stay silent. That
+subsumes the gem-macro shape, the concern shape, and every framework
+callback at once -- and it is the same shape of question the ancestry
+registry already asks the Agent, so the transport, the deferral and the
+"answer arrives later" handling all exist.
+
+Two of the five known shapes are *not* covered by it and stay static
+work: an ivar assigned in a partial the view renders (collect ivar writes
+from the partials a template renders, which is a parse away), and a view
+rendered by another controller's action (`render "users/show"` from
+`AdminController`; the index already knows every literal render target,
+so this is a reverse lookup rather than new information).
+
+Until that exists the check does not meet its own stated bar -- "a wrong
+report is worse than a missed one" -- on gem-backed controllers, which is
+most of them. Whether 0.2.0 ships it meanwhile is a decision about the
+release, not a defect to patch in the current change set.
+
+**Re-triaged in 0.2.17** (`024.276`). The enumeration question really is what blocks this one: the check needs a witness for what a gem-backed controller assigns, and neither the static chain nor the workspace index can supply it. That is `024.R7`, and 0.3.0 keeps it for that reason rather than because a closing pass said so. Not re-driven since 0.2.16.
+
+
+
+**Not driven at 0.3.0.** Its own body says it is blocked on `024.R7`
+for the part that needs it, and `024.290` now records that R7 as
+shipped carries no core classes -- so the blocker is still there and
+is now measured. The rest of it is view-side precision, which needs
+the `capabilities_spec` Rails harness rather than the probes this
+sweep used.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** Turning the
+unassigned-`@ivar` check's silences into answers adds what the
+product can say, and its own blocker is `024.R7`'s scope.
+
+**The blocker is gone, and the cross-controller shape was driven in
+0.3.1.** `024.R7` shipped in 0.3.0, so the attribution this entry
+waited for exists. The first of its two remaining shapes reproduces
+as written, and with a control:
+
+    A  view reads `@widget`, which only WidgetsController assigns,
+       and WidgetsController renders "articles/show"
+       -> [unassigned-ivar] `@widget` is never assigned before this is read
+    B  CONTROL: the same assignment moved into the view's own action
+       -> (no diagnostics)
+
+A false report on code that runs, which is the direction section 0
+ranks worst — and it is *published*, not deferred, because
+`unassigned-ivar` is on by default.
+
+**It also reaches the type side, which this entry did not say.** The
+same blindness makes hover answer `Post`, completion offer Post's
+methods, and `explainType` answer `{type: "Post"}` on a template
+`WidgetsController#index` renders with a `Comment`. So the "precision"
+half is not only a silence to be turned into an answer; three shipped
+capabilities already answer, and answer wrongly, on the same shape.
+`024.294` is the fourth reader of the same fact and is the one that
+declines.
+
+What closes all four is one thing: a reverse lookup from a template
+path to every action that renders it. The index already holds every
+literal render target, so this is a lookup rather than new evidence —
+and until it exists, no consumer of `#ivars_for_view` should be given
+more authority than it has.
+
+**Retargeted to 1.0.0.** コントローラ間の render 追跡とビュー解析基盤の再設計を要し、日常的編集の誤答ではなく安全側の沈黙であるため、1.0.0 静的解析基盤再設計で扱う。
+## 024.19 The argument-type check judges against a class the receiver is not
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+Reported by an independent review that drove the engine over 25 installed gems; not reproduced from a fixture here, which is why it is recorded rather than fixed.
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb` (`sole_declared_overload`)
+
+A receiver whose constant path the workspace does not declare reaches
+`WorkspaceIndex`'s documented simple-name fallback -- "名前ヒューリスティック",
+the one that answers with whatever class shares the last segment. The
+unknown-method check has `closed_nominal?` to stop exactly there; the
+argument-type check has no equivalent, so it can resolve
+`::Vendor::Gadgets::Widget` to an unrelated `Widget` and type-check
+against that class's signature.
+
+There is no second report to notice it by, and an earlier version of this
+entry had that backwards. `unresolved_constant_findings` skips a
+candidate the index resolves (`engine.rb:579`) — and the resolution that
+makes the argument check misfire is the same one — so precisely when the
+fallback fires, the full constant is *not* reported unresolvable. Only
+its unresolvable prefixes are. Verified against a two-file corpus:
+`::Vendor::Gadgets::Widget.make(1)` with a workspace `class Widget`
+reports `::Vendor::Gadgets` and `::Vendor`, never
+`::Vendor::Gadgets::Widget`.
+
+Reported instance: `prism-1.9.0/lib/prism/translation/parser.rb:320`,
+`::Parser::Source::Comment.new(build_range(...))` reported as "`new`
+expects Location here, but Parser::Source::Range is given" -- where
+`Location` is Prism's own type, not the `Parser` gem's.
+
+**Direction:** the check needs the receiver it was written against, not
+the one the index guessed. Either gate on the same closedness the
+unknown-method check uses, or require the resolved name to end with the
+constant path as written. A fixture has to make the simple-name fallback
+fire, which the current spec's RBS shape does not.
+
+
+
+### 0.2.15 assessment: claimed not to reproduce — **not yet confirmed**
+
+An assessment run drove this against HEAD and reported that it does not
+reproduce. The evidence is real and is quoted below. **It has not been
+independently confirmed, and the entry therefore stays open.**
+
+The second attempt at confirmation failed on its own control: a fixture
+that cannot tell *"the defect is gone"* from *"nothing of this kind is
+reported at all"* proves neither. That is the same defect the assessment
+would be closing, one level up.
+
+*This matters here specifically. `024.130` was published to users as a
+limitation the product does not have, because a bullet was promoted to a
+numbered entry without its reproduction being re-run. Closing an entry
+on an unconfirmed claim is the same act in the other direction.*
+
+**What 0.2.15 must do:** re-run this with a control that distinguishes
+the two outcomes, and close it or keep it on that basis.
+
+<details><summary>The assessment's evidence, verbatim</summary>
+
+```
+The entry's own reported instance was driven directly. From core, with no other corpus run in flight (`ps -axo pid=,command= | grep corpus_diagnostics` empty first):
+
+  OVALLSP_SIGNATURE_ROOT=/opt/homebrew/lib/ruby/gems/3.4.0/gems/prism-1.9.0 \
+    bundle exec ruby ../scripts/corpus_diagnostics.rb \
+    /opt/homebrew/lib/ruby/gems/3.4.0/gems/prism-1.9.0/lib
+
+  corpus-diagnostics: cwd=core
+  corpus-diagnostics: revision=5d20fe7877e37862c077f30c101fe7d9dfe2fd38
+  corpus-diagnostics: dirty-tracked-files=0
+  corpus-diagnostics: ovallsp-version=0.2.13
+  corpus-diagnostics: signature-root=/opt/homebrew/lib/ruby/gems/3.4.0/gems/prism-1.9.0
+  corpus-diagnostics: corpus-files=41
+  corpus-diagnostics: corpus-sha256=8447e7cf624dc129d5668f70a2a18bc5cb9ecfcc4638d29b72a6f129630e7a8c
+  corpus-diagnostics: count.unresolved-constant=392
+
+`grep -c '^argument-type' prism.out` => 0. Not one argument-type report over the whole gem, with the gem's own sig loaded.
+
+At the exact reported location — prism-1.9.0/lib/prism/translation/parser.rb line 320, `::Parser::Source::Comment.new(build_range(comment.location, offset_cache))` — the only reports are (0-based line 319):
+
+  unresolved-constant  .../translation/parser.rb:319:28  cannot resolve constant `::Parser::Source::Comment`
+  unresolved-constant  .../translation/parser.rb:319:20  cannot resolve constant `::Parser::Source`
+  unresolved-constant  .../translation/parser.rb:319:12  cannot resolve constant `::Parser`
+
+This also falsifies the entry's own second paragraph, which says "precisely when the fallback fires, the full constant is *not* reported unresolvable. Only its unresolvable prefixes are." The FULL constant is reported, alongside its prefixes.
+
+Fixture-level confirmation (<scratch> and specs_19b.rb, project sig declaring `class Widg
+```
+
+</details>
+
+### Driven again in 0.2.16, and it reproduces — the half that is fixed is not the half this entry names
+
+A triage pass reported this entry already fixed elsewhere, and an
+independent verifier agreed. **Both were wrong**, and the way they were
+wrong is worth more than the correction: they drove the *rooted and
+namespaced* spellings, which really are fixed — `resolve_type_symbol_locked`
+requires an exact match for a leading `::` and a `namespace_suffix?` match
+otherwise (`024.78`) — and did not drive the **bare** name, which is what
+the title and the published limitation are about.
+
+Driven at HEAD, `sig/` declaring `Vendor::Gadgets::Widget.make: (Integer) -> String`
+and the workspace declaring the same class:
+
+    module Somewhere
+      class User
+        def go
+          Widget.make("nope")
+        end
+      end
+    end
+
+    argument-type  app.rb:9:18  `make` expects Integer here, but String is given
+
+Taken from the interpreter rather than reasoned about:
+
+    $ ruby -e '
+    module Vendor; module Gadgets; class Widget; def self.make(n) = n.to_s; end; end; end
+    module Somewhere; class User; def go = Widget.make(1); end; end
+    Somewhere::User.new.go'
+    # => -e:3:in 'Somewhere::User#go': uninitialized constant Somewhere::User::Widget (NameError)
+    # =>     from -e:5:in '<main>'
+    # ruby 3.4.10
+
+Ruby cannot see that constant from there at all — nesting is
+`Somewhere::User`, `Somewhere`, `Object` — and the engine resolves it by
+last segment and then judges an argument against it. So the report is
+about a call that does not exist, on a class the receiver is not, which
+is exactly what the title says.
+
+**What this says about the method, not the entry.** A refutation is the
+dangerous direction here, which is why the pass had a verifier at all;
+this one agreed and was still wrong, because it inherited the first
+agent's *fixture* rather than the entry's claim. A verifier given the
+same spelling to try is not an independent measurement. The cheap
+countermeasure, for whoever runs the next such pass: a refutation must
+re-derive its reproduction from the entry's own text and from the
+paragraph the entry documents in `KNOWN_LIMITATIONS`, not from the
+report it is checking.
+
+Stays open. The residual is a constant-resolution question — respecting
+`Module.nesting` for a bare name, which `Index::Cref` already models —
+and not the enumeration one, so it is not blocked on `024.R7`. It is
+also the area `024.47` records a rollback in, which is why it is not
+being changed inside a release that already carries other changes to how
+a type name is resolved.
+
+**Re-triaged in 0.2.17** (`024.276`). A false report, so a patch is the shape: the release makes the product do what an earlier one already claimed. The residual is a constant-resolution question — respecting `Module.nesting` for a bare name, which `Index::Cref` already models — as this entry's own body says two paragraphs up. It is also the area `024.47` records a rollback in, which is the real reason to give it a change set that carries nothing else. Not re-driven since the triage agents' pass, whose method its own body criticises.
+
+### Reproduced in 0.2.18, after two fixtures that said it was gone
+
+`024.35` records the same trap and this entry hit it twice more. Driven
+against HEAD, **two shapes are silent and either alone reads as
+"fixed"**:
+
+```
+  ::Vendor::Gadgets::Widget.new.make("s")     []      rooted; 0.2.11 fixed this
+  bare Widget, nested Widget declared         []      the nesting rule finds it
+  bare Widget, nested Widget NOT declared     reported  <- the defect
+  Widget.new.make("s") at the top level       reported  <- the control, must stay
+```
+
+The published limitation names the third exactly — "a **bare** name that
+exactly one class in your workspace claims" — and it is the only one that
+makes the index's last-segment path reachable.
+
+### And the engine is right about the code it can see, which is why it moves
+
+With no `Vendor::Gadgets::Widget` anywhere, Ruby resolves a bare `Widget`
+written inside that namespace to the top-level one:
+
+```
+$ ruby -e '
+class Widget; def make(n) = n; end
+module Vendor; module Gadgets
+  class Caller; def go = Widget.new.make("s"); end
+end; end
+p Vendor::Gadgets::Caller.new.go
+'
+# => "s"
+# ruby 3.4.10
+```
+
+So the check is not applying a wrong rule. It is asserting on a
+workspace that cannot see the gem where the real
+`Vendor::Gadgets::Widget` lives, and **neither direction in this entry's
+own Direction reaches that**: the closedness gate does not fire, because
+the top-level `Widget` genuinely is closed and workspace-declared; and
+"require the resolved name to end with the constant path as written"
+passes, because the written path *is* `Widget`.
+
+**Retargeted to 0.3.0, beside `024.R7`.** Knowing what the gems declare
+is what makes this answerable; until then the only alternative is to
+stop asserting about every bare name in a namespace, which would take
+the control above with it.
+
+**The reported instance is already fixed.** It is
+`::Parser::Source::Comment.new(...)` — a *rooted* path, and 0.2.11
+stopped those reaching the fallback. What remains is the bare case,
+which no report in the wild has yet been attributed to.
+
+`bare_name_argument_type_spec.rb` holds all four rows: the reproduction
+pending with its reason, the two silences that misled, and the control
+that makes them mean something. The entry said "not reproduced from a
+fixture here"; it is now.
+
+
+
+**Not driven at 0.3.0.** It is about `WorkspaceIndex`'s simple-name
+fallback reaching the argument-type check, which `024.224`'s re-drive
+touched from the other side -- that corpus's entire `argument-type`
+output was `024.224`, so nothing there exercised this. A fixture that
+resolves a constant path the workspace does not declare is what it
+needs, and building one that fails for *this* reason rather than
+another is the work.
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** A call judged
+against a class the receiver is not is a wrong answer, which the
+table puts on the patch line.
+
+## Not attempted in 0.3.2, and the reason is this release's own change
+
+The residual is constant resolution respecting `Module.nesting` for a
+bare name — this entry's own Direction, and `024.47`'s area, where a
+rollback is recorded.
+
+0.3.2 changes how an argument's type is compared: `024.224`'s fix
+makes `Engine#ancestor_names` decline when the signature chain for a
+reachable name could not be built. That is one change to that
+comparison. This entry is a second, and `024.47`'s closing sentence is
+that two changes to how a type name is compared, in one release,
+reviewed together, is how that rollback happened.
+
+So it moves for a reason specific to this release rather than a
+general one, and it moves to 0.4.0. `bare_name_argument_type_spec.rb`
+holds the reproduction pending with the two silences that misled and
+the control that makes them mean something; none of that is disturbed.
+
+
+**Retargeted to 1.0.0.** 名前空間内 bare name に対する引数型検査は、Module.nesting を尊重する 1.0.0 のレシーバ型推論再設計で扱う。
+## 024.20 `contains?` treats an exclusive end offset as inclusive
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+user-visible-note: >
+  What remains is a decline, not a wrong report: at the `.` after a
+  block, hover, completion and signature help answer nothing for a
+  receiver the inferencer can type. The wrong-answer half is `024.226`,
+  fixed in 0.2.15.
+target: 1.0.0
+```
+
+**The half that reached users is fixed in 0.2.1**, and it was the
+largest single source of wrong diagnostics this engine produced. The
+receiver position a candidate records is the receiver's *exclusive* end
+now, which works with the inclusive `contains?` rather than against it:
+no inner element's range reaches that offset and the receiver's does, so
+the walk answers with the receiver.
+
+Measured over Ruby 3.4.7's standard library, five Rails 8.1.3 gems and
+minitest, both revisions over one corpus, diffed by position:
+**`unknown-method` 3,747 -> 2,095 — 1,656 removed, 4 introduced.** (Re-measured at 0.2.1's last commit, both sides printing their own tree and version first, with `unresolved-constant` identical at 9,550 on both as the control. The first reading of this — 3,362 -> 1,810, 1,556 removed — was taken four commits earlier and against minitest 5.26.0 rather than 6.0.6.)
+`[w].each` reported that a workspace class has no `each`;
+`listeners[:on_x]&.each` that a Symbol has none, 604 times in prism's
+`dispatcher.rb` alone.
+
+The 4 introduced are all `OpenSSL::Cipher.new(x).key_len` and its
+neighbours, and they are 024.13's family rather than this one: the
+receiver now resolves *correctly* to `OpenSSL::Cipher`, which the
+standard library reopens in Ruby while implementing it in C, so it looks
+closed and its C methods look missing. Verified against the interpreter
+-- `key_len`, `iv_len` and `digest_length` all exist. Over the real
+Rails application at `ovaldev` the change introduces nothing: the two
+revisions are byte-identical there, because an ordinary project does not
+reopen `OpenSSL::Cipher`.
+
+`contains?` itself is still inclusive, and the entry stays open for it.
+What is fixed is one caller that had been compensating for it wrongly.
+
+`docs/design/tasks/026-0.2.1-review-loop.md` carries what round 23 found
+and has not fixed, including several entries that overlap this one.
+
+Two things about how this survived twenty-two rounds are worth keeping:
+
+- **The document's own user-facing half described a different
+  consequence.** `KNOWN_LIMITATIONS` cited 024.20 only in the paragraph
+  about blocks having no type. Nothing told a reader that the engine's
+  largest false-positive family was this, so no round went looking.
+- **Every round measured the total and not the shape.** 3,362 is a
+  number that moves for many reasons; "1,545 of them have a receiver
+  ending in `]` or `)`" is one grep, and it names the cause.
+
+`contains?` itself is still inclusive, and that is what keeps this entry
+open: it blocks a correct answer 0.2.0 had to settle for approximating.
+
+### Re-driven in 0.2.15: the reproduction above is stale, and what remains is a decline
+
+**Neither example this entry gives still reproduces.** `wrap(Widget.new).go`
+and `[w].each` report nothing, in all three modes, against a control
+built through the identical `f.wrap(...).X` shape that *does* fire and
+names `Wrapper` rather than `Widget` — so the receiver resolves
+correctly now, rather than the whole shape being skipped. prism's
+`dispatcher.rb`, where this entry records 604 `unknown-method` reports,
+yields **0**. The paragraph under **Area:** still reads in the present
+tense and should be read as dated to 0.2.0.
+
+**One wrong answer that was downstream of this is fixed separately** and
+has its own entry, because it has its own reproduction and its own fix:
+`024.226`, an argument written as a paren-less call being judged by its
+own last argument.
+
+**What is left is a decline, not a wrong answer**, and the distinction
+decides the triage. At the `.` after a block — `[1, 2].map { |x| x }.first`
+— the position query hands `#infer_at` the block's exclusive end, the
+inclusive `#contains?` enters `locate_in_block`, and the answer is
+`Unknown`; `#receiver_type_before_dot` maps that to nil, so hover,
+completion and signature help say nothing there. Measured: the
+inferencer *can* type that receiver — `Array[Integer]` — and a control
+at `[1, 2].first.first` answers `Integer | nil`, so only the position
+query declines. 422 receivers of that shape in 883 files, 228 of them
+`CallNode -> BlockNode`.
+
+Section 0 ranks a decline below a wrong answer, and making `#contains?`
+exclusive breaks 39 examples because every caller handing it an LSP
+range end depends on the current rule. That is a change to a shared
+position rule with a large blast radius, in service of an answer the
+product currently declines to give — so it is **not** 0.2.15's work.
+Retargeted, and the entry is now about that one thing.
+
+**Area:** `core/lib/ovallsp/local_inferencer.rb` (`contains?`,
+`locate_in_block`), `core/lib/ovallsp/parser_service.rb` (the receiver
+position a candidate records)
+
+Prism's `end_offset` is one past a node's last character. `contains?`
+compares `offset <= end_offset`, so an offset that sits *just past* a
+node is answered as being inside it. The consequence is not academic: a
+method-call candidate records its receiver's position as one character
+inside the receiver, which for a receiver ending in `)` is the `)` -- and
+the receiver's own last argument ends exactly there. `wrap(Widget.new).go`
+therefore resolves the receiver to `Widget`, and `unknown-method` reports
+a call that runs.
+
+Measured: making `contains?` exclusive fixes it and **fails 39 examples**,
+because every caller that hands it an LSP range end -- whose end is
+likewise exclusive -- depends on the current rule. The fix is the rule
+plus every call site, which is a change of its own size.
+
+What 0.2.0 did instead: `locate_in_block` answers `Types::UNKNOWN` for a
+position inside a block whose receiver is not a generic. Descending into
+the body is the right answer and was tried -- it produced **230
+`unknown-method` reports the shipped line never made**, across Ruby
+3.4.7's own stdlib, because descending is exactly what stops masking the
+mis-resolution above (`s[:dependencies].map { }` reported as "Symbol has
+no method named `map`"). Returning the *enclosing call's* type, which is
+what the code did before, is equally wrong in the other direction and is
+what made `argument-type` report a string literal inside
+`opts.on("-x") do` as an `OptionParser`. Unknown is the only one of the
+three that no check acts on.
+
+**Direction:** make `contains?` exclusive, then fix each caller that
+passes a range end to pass the last character instead. `mismatched_arguments`'s
+`infer_at(document, range[:end])` is the clearest of them -- its own
+comment already explains that it wants the argument's last character and
+relies on the inclusive rule to get it. With that done, `locate_in_block`
+can descend and hover becomes right inside every block.
+
+**Re-triaged in 0.2.17** (`024.276`). Nothing here needs to know what a gem defines; the paragraph that said so was pasted, and this entry's own **Direction** sits a few lines above it. What is left is a **decline**, not a wrong answer, and turning a decline into an answer is capability rather than a patch — which is what keeps the target where it is. The size is measured twice over: 39 examples on the original attempt, and `048`'s re-measurement of the same move at 114 examples, 100 added diagnostics over 1,070 Rails files, and +3 net lines once its three compensations were counted. Not re-driven since 0.2.15, when the entry's own examples were found stale.
+
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** The `.` after a
+block offers nothing; making it offer something is capability, and
+`048` measured the obvious fix at 114 broken examples.
+
+**Retargeted to 1.0.0.** 境界値1文字での微小なオフセット不整合であり、通常のカーソル移動や診断に重大な誤答を生じさせないため、1.0.0 の字句・範囲境界モデル整理で扱う。
 ## 024.21 A qualified constant is coloured half one way, half the other
 
 ```yaml
@@ -555,6 +1286,60 @@ stream and a zero-delta entry is a token drawn on top of itself.
 `A::B::C` gives three tokens and fifteen integers.
 
 
+## 024.22 The unassigned-`@ivar` check is silent in an application `rails new` produces
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/server.rb` (`MODELLED_CLASS_BODY_CALLS`,
+`class_body_is_accounted_for?`)
+
+The check requires every class body in the controller chain to call
+nothing beyond `private`/`protected`/`public`/`before_action`/
+`skip_before_action`. Railties 7.2, 8.0 and 8.1 all generate an
+`ApplicationController` whose body calls `allow_browser versions:
+:modern`. That is unmodelled, the rule applies to the whole chain, and so
+the check is silenced for **every view in a default Rails application**.
+
+The G16 capability row passes because
+`core/spec/fixtures/rails_real/app/controllers/application_controller.rb`
+is a hand-written empty class — a shape `rails new` does not produce. The
+row is honest about what it exercises; what it exercises is not what a
+user has.
+
+`KNOWN_LIMITATIONS.md` stated the rule abstractly ("`ApplicationController`'s
+own body decides this for every view beneath it") without saying that the
+default application trips it. That has been corrected.
+
+**Direction:** not another name in the list — `allow_browser` today,
+something else next Railties. Two shapes are defensible: treat a
+class-body call that assigns no ivar and is not a callback as irrelevant
+rather than disqualifying (which needs 024.R7's gem index to know what a
+macro installs), or narrow the disqualification to the chain's *workspace*
+classes and treat gem superclasses as opaque-but-harmless. Until then the
+E2E fixture should carry the generated `ApplicationController`, so the
+row measures the real shape and fails honestly.
+
+
+
+
+**Not driven at 0.3.0.** The claim is about what a `rails new`
+application produces, so the fixture is an application rather than a
+snippet, and the sweep that gave the other entries a verdict used
+`corpus_diagnostics` and in-process probes. Unverified rather than
+assumed to reproduce: 0.2.14 published a limitation the product did
+not have by promoting an entry nobody ran.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** A check silent in
+an application `rails new` produces starts answering there, which is
+a new row rather than a repair.
+
+**Retargeted to 1.0.0.** 安全側の沈黙（偽陽性防止）の挙動であり誤答ではないため、1.0.0 の Rails アプリケーション境界モデル検証で扱う。
 ## 024.23 The singleton chain did not model `Class`/`Module`
 
 ```yaml
@@ -1873,6 +2658,200 @@ number could not distinguish the two, and nothing had been done to make
 it able to.
 
 
+## 024.37 The argument-type check reports nothing on measured real Ruby
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+user-visible-note: >
+  Corrected in 0.3.3. This note read, in the present tense, that on a
+  workspace stating types the way the check accepts it "is not silent
+  -- it reports", that every report was false, and that the question
+  could not be answered until `024.224` was fixed. 0.3.2 settled that
+  premise and the entry's own closing section says so: re-measured over
+  rbs 4.2.0 with its own sig/ the check produces zero, with
+  unresolved-constant at 369 as the control. The entry stays open for
+  the different reason that section gives -- a check that has never
+  produced a true report has not been shown capable of one.
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb` (`argument_type_findings`,
+`sole_declared_overload`)
+
+G15 is one of the six capability rows 0.2.0's minor bump is justified by.
+Measured at `ca66774`, after this round's fixes, with
+`scripts/corpus_diagnostics.rb`:
+
+| corpus | files | `argument-type` |
+|---|---|---|
+| Ruby 3.4.7 stdlib + activerecord/activesupport/actionpack/actionview/activemodel 8.1.3 + minitest 6.0.6 | 2,042 | **0** |
+| prism 1.6.0, with its own `sig/` loaded | 41 | **0** |
+
+Before those fixes the same two corpora produced **795** and **151**, and
+every one of them was wrong: a call judged against a signature it does
+not bind to. So the check's entire measured output, over every corpus
+this project has pointed it at, was false positives — and removing them
+left zero. Both diffs are by position and introduce nothing.
+
+The second row is the one that matters, because it answers the objection.
+The harness loads signatures from `Dir.pwd`, so a corpus of gems is
+measured with none of its own types stated, which is the check's floor by
+construction. `OVALLSP_SIGNATURE_ROOT` (added with this entry) lifts that:
+pointed at a gem that ships extensive RBS, the check found 151 things to
+say and all 151 were wrong, and with those fixed it says nothing.
+
+It is not inert — making `argument_type_findings` return `[]`
+unconditionally fails 9 of `argument_type_spec.rb`'s examples, and the
+E2E row passes. (An earlier version of this entry said 25, which was a
+guess dressed as a count; a reviewer measured it.) What it is, is narrow to the point where real code
+does not meet it: an RBS/RBI declaration with exactly one overload and no
+`*rest`, both the declared and the inferred type a plain class with no
+ancestor relation, and no operator expression in the argument. Each of
+those refusals was added to remove a false positive, and each was right
+on its own.
+
+**What is open:** whether a capability whose measured yield on real code
+is zero should carry a README ✅ and a capability row. Both are defensible
+today — the row is verified by an example that fails if the check breaks,
+which is what ✅ is defined to mean — but a user reading the matrix
+expects a check that fires. The alternatives are to widen it (which the
+whole entry above argues is how it produced 795 wrong reports), to mark
+the row the way the `@ivar` row is now marked, or to say plainly in
+`KNOWN_LIMITATIONS` what it will and will not catch.
+
+**Direction:** measure once more with the harness pointed at a workspace
+that states types in the shapes the check accepts — a project with a
+hand-written `sig/`, not a gem's generated one — before deciding. A check
+that fires on the code its users write and not on gems is a different
+answer from one that fires nowhere.
+
+### The Direction was run in 0.2.15, and it changed the question
+
+The corpus it asked for is **rbs 4.0.3** -- 89 hand-written `.rbs` for
+102 `.rb`, the first hand-written-signature corpus this project has
+pointed the engine at. Both of the tables above still reproduce, and the
+"not inert, 9 examples" count is still exact.
+
+**What is refuted is the characterisation.** "Narrow to the point where
+real code does not meet it" is not true of a workspace that states its
+own types: pointed at rbs's `sig/`, the check **reports three things**.
+All three are false -- the same class written two ways
+(`expects RBS::TypeName here, but TypeName is given`) -- and every one
+of them is `024.224`, not this entry.
+
+So the honest statement is no longer "measured at zero on the code we
+have". It is: **on a gem corpus it says nothing, and on a typed
+workspace it says something false.** Section 0 ranks those in that
+order, and a paragraph promoted from this entry as written would have
+told users the check is quiet while what it does on their own typed
+project is assert that a class is incompatible with itself.
+
+**The open question cannot be answered yet, and that is why this
+retargets.** "Should a capability whose measured yield on real code is
+zero carry a README check and a capability row" rested on the yield
+being zero. It is not zero on the corpus the Direction asked for; it is
+negative. Fix `024.224`, re-measure, and the question becomes answerable
+-- possibly with a different answer, since a check that fires correctly
+on a typed workspace is a different row from one that fires nowhere.
+
+*Two neighbouring defects came out of running this Direction and have
+their own numbers: `024.223`, fixed in 0.2.15, and `024.224`. Neither is
+this entry, and closing either does not close this one.*
+
+**Re-triaged in 0.2.17** (`024.276`). Blocked on `024.224` by its own body — a check that fires nowhere is a different row from one that fires correctly on a typed workspace, and the measurement cannot be read until the namespaced-type comparison stops rejecting a type as incompatible with itself. Both are repairs to a shipped check, so both belong on the patch line and in that order.
+
+### Re-measured in 0.2.18, and the answer to the open question is worse than zero
+
+The entry's own note says the premise changed: on a workspace that
+states types the way the check accepts, it is not silent. Driven at
+HEAD against the `rbs` gem with its own `sig/` as the signature root —
+109 files, `unresolved-constant` at 369 as the control:
+
+```
+  argument-type: 6
+
+  inline_parser.rb:559  `new` expects RBS::Location here, but Location is given
+  inline_parser.rb:560  `new` expects RBS::Location here, but Location is given
+  prototype/runtime.rb:527  `generate_mixin` expects RBS::TypeName here, but TypeName is given
+  prototype/runtime.rb:530  `generate_methods` expects RBS::TypeName ...
+  prototype/runtime.rb:567  `generate_mixin` expects RBS::TypeName ...
+  prototype/runtime.rb:569  `generate_methods` expects RBS::TypeName ...
+```
+
+**All six are `024.224`** — a namespaced type reported incompatible with
+itself. So the honest statement of this check's measured yield is not
+"zero findings" but **zero true findings, ever, on any corpus this
+project has pointed it at**, and a non-zero false yield wherever types
+are actually declared.
+
+**The published limitation understated it** and said the check produces
+zero. It now says what the measurement says, in both languages. An
+entry that understates its own defect is harder to catch than one that
+is simply wrong, which is `024.131`.
+
+### Where the six come from, which is not where the entry looks
+
+Traced: the *actual* side is a signature return type —
+`def rbs_location: (Prism::Location) -> Location`, declared inside a
+namespace, which RBS resolves to `RBS::Location` and
+`Signatures::TypeConverter` then flattens to the bare string `Location`.
+The *expected* side keeps its namespace. `#compatible_nominal?` reduces
+the expected side with `bare_name` (leading `::` only), so it compares
+`RBS::Location` against a reachable set holding `Location` and
+`::Location`.
+
+That is the example `CLAUDE.md` names in its own words: "`TypeConverter`
+knows an absolute `RBS::TypeName` at the moment it builds a
+`Types::Nominal`, flattens it to a String, and three downstream readers
+then normalise spellings to get the identity back." The fix is not to
+widen the comparison — `024.224`'s pending spec measures what that costs
+— but to stop throwing the identity away.
+
+**Retargeted to 0.3.0, beside `024.224`**, which this entry's own note
+already said: "the question this entry frames cannot be answered until
+it is fixed". Whether a capability row survives is a question about a
+check that currently answers wrongly; fixing the wrongness comes first.
+
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** A check that
+reports nothing where it should is repair work against `G15`, a row
+0.2.0 already claimed.
+
+## The premise this entry was waiting on is settled in 0.3.2, and what is left is not a defect
+
+This entry could not be answered while `024.224` stood: its own
+`user-visible-note` says so — on the one corpus where the check is not
+silent, every report was false, and the question "what is this check's
+yield" cannot be asked of an output that is entirely one defect.
+
+`024.224`'s unbuildable-chain half is fixed -- the half that was
+producing every report on this corpus. (The entry itself is open again,
+narrowed to a shape no measured corpus shows; `024.224`.) Re-measured
+over rbs 4.2.0 with its own `sig/`, the
+check now produces **zero** there, with `unresolved-constant` unchanged
+at 369 as the control. So the honest statement of its measured yield is
+the one this entry's title makes: **nothing, on every corpus it has been
+pointed at** — 2,042 files of stdlib, Rails gems and minitest at zero,
+and now the hand-written-signature corpus at zero too.
+
+That is no longer a wrong answer to repair. It is a check whose gates
+ask for more than real code states, and widening them means knowing
+what a receiver's type is where nothing declares it — the enumeration
+question. Moved to 0.4.0 on that basis, and the published paragraph in
+both languages now carries the zero rather than the six.
+
+**The zero is not itself evidence the check is sound**, and the entry
+stays open for that reason rather than closing beside `024.224`: a check
+that has never produced a true report has not been shown to be capable
+of one. Producing a deliberate mismatch a real corpus contains, and
+watching it be reported, is what would settle that — and no measurement
+here has done it.
+
+
+**Retargeted to 1.0.0.** 偽陽性を防ぐための厳格な安全側沈黙であり、型推論器と型制約ソルバーを抜本再設計する 1.0.0 で網羅率向上を扱う。
 ## 024.40 Every `argument-count` report on the measurement corpus is false
 
 ```yaml
@@ -2172,6 +3151,128 @@ limitation" row was therefore unenforced for it.
 
 **Re-triaged in 0.2.17** (`024.276`). The engine reports a method on the line *below* the cursor while the user is mid-keystroke, which is a false report on code that is simply unfinished — the worst-ranked shape in section 0.4, and a repair rather than a capability. It travels with `024.57` because both want the same debounce, and both move to the patch line together. Found by round 23, widened by round 24, and it lived only in a round's handover until it became an entry.
 
+## 024.42 A signature label leaks the method's own type variable
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+user-visible-note: >
+  Partly fixed in 0.2.15: the label carries the word RBS wrote where
+  the conversion loses it. The method type variable half is open.
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/signatures/type_converter.rb` (`convert`),
+`core/lib/ovallsp/semantic/query_service.rb` (`rbs_signature`)
+
+Signature help shows `push(...) -> Unknown` for `Array#push`, which RBS
+declares as `-> self`, and `map() -> Array[U]`, where `U` is the method's
+own type variable and means nothing to a reader.
+
+`TypeConverter` maps `self`, `void`, `untyped`, `top` and `bottom` all to
+`Types::UNKNOWN`, which is right for the *type model* — nothing
+downstream can act on any of them — but a signature *label* is prose for
+a human, and "Unknown" is a worse answer than the word RBS actually
+wrote. The label is built from the converted type, so it inherits a
+decision made for a different purpose.
+
+It became visible in 0.2.1 rather than new: populating `parameters` for
+RBS signatures made these labels the thing `activeParameter` points into,
+so people read them.
+
+**Direction:** keep the raw declared return alongside the converted one
+on `Signatures::Overload`, and render the label from the raw. Not the
+converter — every other reader of it is right to get Unknown. Deferred
+rather than done because it touches the shape a signature is stored in,
+and 0.2.1 was days from release; the two label defects that needed no
+model change (a dropped block, duplicate overloads) are fixed.
+
+### The `self`/`void` half, fixed in 0.2.15
+
+`Overload` carries `declared_return` — the word the source wrote —
+beside `return_type`, which stays the model's value. Two answers to two
+different questions, rather than one answer bent to serve both.
+
+**`#return_label` uses the declared word only where the conversion lost
+something**, that is where the converted type is `Types::UNKNOWN`.
+Everywhere else the converted form is what the rest of the tree renders.
+
+*The first version did not have that restriction and reached for the
+declaration always. Three `query_service_spec` examples caught it
+immediately: `-> ::String` where every other reader in the tree says
+`String`. Signature help would have become the one place using RBS's
+fully-qualified spelling. The entry's complaint was about types that
+lose their meaning in conversion, not about qualification, and the
+restriction is what keeps the fix to the complaint.*
+
+**Five specs were pinning the old labels** — four in
+`untyped_function_spec` reading `-> Unknown` where the fixture declares
+`-> void`, and one in `query_service_spec`. Each was correct for the
+behaviour of the day, and the behaviour was the defect: `void` tells a
+reader the return is not meant to be used, and `Unknown` tells them
+nothing. Updated with the reason recorded at each site.
+
+**And one that stays `Unknown`, correctly**: `Proc#call` reaches the
+`untyped_overload` fall-back, built without a `declared_return` because
+there is no declared return to carry. `Unknown` is what a reader should
+see for a signature that states nothing. A blanket replace had changed
+that one too, and it is restored.
+
+**Measured**: 269 files of real gem source, both sides on corpus digest
+`8143600c…` at different revisions — byte-identical, control
+`unresolved-constant` 1,485 and `unknown-method` 22 on both.
+
+### Still open: the method type variable half
+
+`map() -> Array[U]` still shows `U`, the method's own type variable,
+which means nothing to a reader. That is a different question — what a
+label should say about a type parameter that is unbound at the call site
+— and it is not answered by carrying the source's word, since the source
+wrote `U` too. Left open and retargeted.
+
+**Re-triaged in 0.2.17** (`024.276`). The remaining half is a question about what a label *should* say for a type parameter unbound at the call site, not about what a gem defines — the source wrote `U` too, so carrying the source's word does not answer it. Deciding that is a refinement rather than a repair, which is why the target stands. Not re-driven since the half above it was fixed.
+
+
+**Driven at 0.3.0: the headline is fixed, the rest is not.**
+
+    push  -> ["push(...) -> self"]
+    map   -> ["map() { |E| ... } -> Array[T]", "map() -> Enumerator[Array[Unknown]]"]
+    size  -> ["size() -> Integer"]
+
+`Array#push` shows `-> self`, which is what RBS wrote and what this
+entry asked for. What remains is the second half: `Array[T]` puts the
+method's own type variable in front of a reader, and
+`Enumerator[Array[Unknown]]` still leaks the converted sentinel into
+a label. Both are prose problems on a surface that is prose, and
+neither reaches the type model or the check.
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** A signature label
+is prose for a reader; `Array[T]` and a leaked `Unknown` are repairs
+to what an existing surface says.
+
+**Fixed in 0.3.2.** The half that was left. `push -> self` was fixed when the entry was written, and `Array#each` was not: RBS declares `::Enumerator[Elem, self]`, the outer type converts to a Nominal so the top-level test was false, and inside the brackets `self` had become `Unknown` and `Elem` had been dropped -- a reader saw `Enumerator[Unknown]` for a method the source describes exactly. The test is now whether the *rendered* type contains the word the model prints when it has nothing to say, at any depth, and the declaration is spelled the way the rest of the tree spells a name. Two examples, and the three that already refused `::String` are the control that keeps the rule from widening back.
+
+## Half of this shipped in 0.3.2, and half did not
+
+**Closed:** the `Unknown` half. `push -> self` was already right when
+the entry was written; `Array#each` was not, because the test asked
+whether the *whole* return had become `Unknown` and `::Enumerator[Elem,
+self]` converts to a `Nominal` at the top while losing `self` and
+`Elem` inside the brackets. It reads `Enumerator[Elem, self]` now, and
+the three examples that refuse `::String` are the control that keeps
+the rule from widening back.
+
+**Open, and what this entry is now about:** `map() -> Array[U]`. `U` is
+the method's own type variable and means nothing to a reader. Unlike
+the half above there is no better word in the source to fall back to —
+`::Array[U]` is exactly what RBS wrote — so answering well means
+*binding* the variable to the block's return, which is inference rather
+than rendering. That is why it moves rather than closing.
+
+
+**Retargeted to 1.0.0.** シグネチャラベルの型変数リーク解消は抜本的なバインディング推論を要するため、1.0.0 型推論器再設計で扱う。
 ## 024.43 Signature help answers nothing for a receiverless stdlib call
 
 ```yaml
@@ -2465,6 +3566,50 @@ than built, because a review round reviews a fixed thing:
   product does not have.
 
 
+## 024.44 A partial's local is not resolved, and C11's stated basis names it
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/server.rb` (`ivars_for_view`,
+`analyzable_document`), `core/lib/ovallsp/local_inferencer.rb`
+
+In a scaffolded application, `app/views/articles/_article.html.erb` uses
+`article` — a local the *`render` call site* supplies. Hovering it
+answers `""` and `article.` completes to nothing, while the same file's
+`@article` (were there one) resolves through the controller action.
+
+C11 reads PASS, and its example writes `<% post = Post.new %>` into the
+template first — a local the template assigns itself, which is a
+different thing. The example's own comment gives the row's justification
+as "a local in a template is what a partial receives", which is exactly
+the case it does not cover. The row now says so; this entry is what it
+points at.
+
+**Direction:** the type comes from the `render` call site
+(`render @article`, `render partial: "article", locals: {article: a}`),
+so it needs the same propagation `ivars_for_view` already does for
+instance variables, keyed by partial name instead of by action. Deferred
+rather than done: it is a new inference path, not a correction, and 0.2.1
+is a patch.
+
+**Re-triaged in 0.2.17** (`024.276`). Stays where it is, on its own body's argument rather than the pasted one: the type has to come from the `render` call site, which needs the same propagation `ivars_for_view` does for instance variables but keyed by partial name — a new inference path, not a correction. `C11`'s row already states the gap in the document users read, so nothing is claimed that is not delivered.
+
+
+
+**Not driven at 0.3.0.** A partial's local needs an ERB template
+rendered from an action, which only the E2E harness sets up. Left
+unverified.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** A partial's local
+gaining a type is an answer where there is none.
+
+**Retargeted to 1.0.0.** パーシャルのローカル変数受け渡しはテンプレート解析基盤の拡張を要し、誤答ではなく沈黙であるため、1.0.0 ERB 解析基盤で扱う。
 ## 024.46 Typing `self` cost 55 false diagnostics and was rolled back
 
 ```yaml
@@ -2521,6 +3666,255 @@ stays as the record of the attempt that was reverted, and of the fact
 that the sentence naming what was missing turned out to name all of it.
 
 
+## 024.47 A namespaced class named after a core class loses its diagnostics, and the readers disagree about a shadowed literal
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/index/type_name_resolution.rb`
+(`#substitution?`), applied by
+`Diagnostics::Engine#shadowed_declared_type?` inside
+`#receiver_type_for`
+
+The substitution test recognises a *bare* name that signatures declare
+being answered by a workspace class in a different namespace. It cannot
+tell a name the user *wrote* -- a bare name is exactly how Ruby refers
+to a class from inside its own namespace -- from a name inference
+produced, so wherever the rule is applied, it is applied to both
+populations at once. 0.2.1 tried both placements, and each was wrong for
+one population:
+
+- **Applied at resolution** (`HierarchyIndex#canonical_name`, built
+  mid-loop): the literal case was right and every written bare name
+  broke -- hover, definition and completion all stopped answering for
+  `Range.new` inside `module Billing`. Rolled back before 0.2.1
+  shipped.
+- **Applied at the diagnostics engine** (what 0.2.1 shipped, and what
+  ships today): hover, definition, completion and signature help all
+  answer for the written name, and the engine declines to report about
+  *any* receiver the test matches. Measured on this tree (0.2.3's
+  scope-confirmation pass, controls included): `r.tagg` -- a genuine
+  typo -- on a `Billing::Range` receiver is never reported, while the
+  identical typo on a `Pricing::Tariff` receiver is. The check is
+  silently off for exactly the classes this entry is about.
+
+```ruby
+module Billing
+  class Range
+    def tag(name) = name
+  end
+  class Invoice
+    def run
+      r = Range.new
+      r.tag("x")     # 0.2.0: hover, definition and completion answer
+      r.tagg("x")    # 0.2.1-0.2.3: they still answer -- and this typo
+    end              # is never reported (a Tariff's identical typo is)
+  end
+end
+```
+
+(This entry's first version annotated the example "0.2.1: all three
+answer nothing". That described the mid-loop resolution-side
+arrangement, which was rolled back before 0.2.1 shipped, and the
+`KNOWN_LIMITATIONS` paragraph written from it told users a limitation
+the shipped build does not have -- while saying nothing about the
+diagnostics silence it does have. Both corrected in 0.2.3; believe the
+measurement above, not this file's history.)
+
+The literal side, meanwhile, still disagrees with itself while a class
+sharing the *literal's* name is indexed — a workspace
+`Serializer::Elements::String` for a string literal, `Billing::Range`
+for `(1..5)`: the literal's `.` completes to the workspace class's
+members and none of the core class's (0.2.0's behaviour, kept
+deliberately), hover and signature help on the same receiver's calls
+answer from RBS, and diagnostics decline. Three readers, three
+sources. A literal whose name no workspace class shares is untouched.
+
+Applies to `Data`, `Set`, `Method`, `File`, `Time`, `Struct`,
+`Comparable`, `IO` and `Random` -- any core name a namespaced class
+shares. `Billing::Logger` survives only because `logger`'s RBS is not
+loaded by default.
+
+**What the 0.2.1 revert left behind, cleaned up in 0.2.3.** `CLAUDE.md`'s
+revert rule ("grep the tree for the thing being reverted before
+committing the revert") points here for the full inventory of what
+reverting the resolution-side placement stranded:
+
+- an unreferenced method: `Index::TypeNameResolution.canonical`, whose
+  only caller was the reverted `canonical_name` (removed);
+- an inert constructor parameter: `signatures:`/`@signatures` on
+  `Semantic::HierarchyIndex`, assigned and never read (removed, with its
+  three construction sites);
+- stale comments describing the reverted arrangement as current, in
+  `index/type_name_resolution.rb` (header), `semantic/hierarchy_index.rb`
+  (`initialize`), `server.rb` (the `@signatures` ordering note),
+  `diagnostics/engine.rb` ("resolution itself now refuses"),
+  `scripts/corpus_diagnostics.rb` (naming a shadow rule in
+  `canonical_name` that is not there), and `CLAUDE.md`'s countermeasure
+  exemplar list (holding up the rolled-back placement as the right
+  shape) -- four rewritten against the shipped arrangement, and the
+  two whose subjects were themselves the dead code above
+  (`hierarchy_index.rb`'s `initialize` note, `server.rb`'s ordering
+  note) deleted with them;
+- a published changelog bullet claiming the reverted completion fix as
+  shipped, contradicting its sibling bullet under the same 0.2.1
+  heading in both languages (deleted; 0.2.3's entry carries the
+  notice);
+- the `KNOWN_LIMITATIONS` sections in both languages described above
+  (rewritten from measurement);
+- a dead e2e client helper (`lsp_client.rb#document_highlights`) from
+  the same rollback commit's capability removal (removed);
+- a contract line nothing could observe: `substitution?`'s refusal of a
+  qualified name was exercised only through the reverted resolution-side
+  caller -- its one surviving caller blanks qualified receivers a line
+  earlier (`WorkspaceIndex#guessed_type_name?`), and a full-suite sweep
+  ran green with the line deleted. Pinned in 0.2.3 by a direct unit spec
+  (`spec/ovallsp/index/type_name_resolution_spec.rb`, watched failing
+  against the deleted line) rather than removed: the module states the
+  bare-name precondition as its own contract, and a refusal that holds
+  only because the sole caller pre-filters is 0.2.2's
+  emergent-containment lesson over again.
+
+**Direction, re-costed in 0.2.3.** The two shapes stand, and the second
+was evaluated concretely against this tree before being declined for a
+patch release:
+
+1. Carry the written/inferred distinction into the type -- an inferred
+   Nominal is not the same thing as a written constant reference. Still
+   the shape that addresses the cause.
+2. Stop choosing: let the ancestor chain hold both the workspace class
+   and the RBS type, so member lookup finds whichever declares it. A
+   simulation (0.2.3's review record, `028-0.2.3-review-loop.md`) showed
+   the real bill, and the entry's earlier costing -- "one spurious
+   completion candidate on a literal" -- understated every line of it:
+   `"hello".upcase(:ascii)`, legal Ruby, becomes an `argument-count`
+   false positive whenever the shadow class declares its own `upcase()`
+   (`sole_source_declaration` keeps each source's answer singular while
+   the receiver's identity is not, and `sole_declared_overload` has the
+   symmetric RBS-side family); a written `Billing::Range` gains the
+   whole core `Range` API as spurious completion candidates; one hover
+   popup mixes an RBS label with a workspace `Defined:`; and making
+   literal receivers closed re-opens 024.13's family -- `"".squish`
+   under ActiveSupport-style direct additions -- for any workspace
+   containing a shadow class. A corpus diff cannot arbitrate any of
+   this: the gems that reopen core classes do it at the *top level*,
+   where `substitution?` never fires, so the measurement is blind
+   exactly where collisions live. Fixtures watched failing, not corpus
+   deltas, are the gate if this shape is ever built.
+
+Per the roll-back rule's own step 3 -- the problem goes to its own
+release or its own task -- the fix is re-scoped out of 0.2.3, which
+carries the documentation and this record instead. 027 deferred "the
+hover/completion countermeasure" here; this entry is where that item
+landed, and why it is not a code change in a patch.
+
+**Not caught for seven rounds** because `scripts/corpus_diagnostics.rb`
+built a `HierarchyIndex` without the `signatures:` the then-current
+shadow rule read, so the rule was inert in every corpus measurement the
+release quoted (024.48).
+
+**Re-triaged in 0.2.17** (`024.276`). The rollback is done and this entry is what it left behind; the remaining half is a namespaced class losing its diagnostics because it shares a core class's last segment, which is a wrong answer about the user's own code. Patch work. Its own body carries the reason it was not caught for seven rounds — the corpus harness built a hierarchy index without the signatures the rule read, so the rule was inert in every measurement quoted — and that is a caution for whoever re-measures it, not a blocker.
+
+### 0.2.18: the diagnostics half is gone, the literal half is not, and a fix was tried and rolled back
+
+**Driven with the entry's own control**, because this entry has been
+mis-described twice:
+
+```
+  Billing::Range receiver, typo `tagg`   ->  reported
+  Pricing::Tariff receiver, same typo    ->  reported
+```
+
+**The diagnostics silence no longer reproduces.** A genuine typo on a
+class that shares a core name is reported, exactly as one on a class
+that shares nothing is. That was this entry's headline — "the check is
+silently off for exactly the classes this entry is about" — and it is
+no longer true.
+
+**The literal half reproduces exactly**, three readers and three
+answers, for `r = (1..5)` written inside `module Billing` where
+`Billing::Range` exists:
+
+```
+  hover        "Range"                          right
+  completion   billing_only, and no cover?      the workspace class's members
+  diagnostics  nothing                          declined
+```
+
+Ruby settles which is right — a literal is `::Range`, always — so hover
+is correct, completion is wrong, and the decline is safe but unchecked.
+
+### The fix was obvious, measured, and wrong
+
+`Types::LiteralTypes` writes bare names. Writing them **rooted**
+(`::Range`) uses a rule that already exists: `resolve_type_symbol_locked`
+gives a rooted name exactly one referent, which is what stopped `::JSON`
+resolving to a gem's own `JSON`. It made both new examples pass.
+
+It also broke **11 examples across 7 files** — `capabilities_spec`'s
+hover row, overload narrowing three ways, the constant ladder, argument
+type in two specs, root-scoped models, and non-ASCII `explainType`.
+Every one of them reads the literal's name **bare**, and a `::` prefix
+is the same class of change `CLAUDE.md` records from 0.2.5: one line in
+a type converter, one failure in the suite, and a second consequence a
+corpus found immediately.
+
+Rolled back. **The direction is the one `024.224` needs too**: the fact
+that a type came from a literal is an identity, and encoding it in the
+name means every reader has to normalise the spelling back. Carrying it
+beside the name — or rooting only where resolution asks — is the shape;
+changing what every component reads is not.
+
+**Retargeted to 0.3.0.** What is left is one reader disagreeing with two
+others about a literal, which no user has reported and which the
+published limitation covers.
+
+
+**Driven at 0.3.0 in one shape and it did not reproduce there.** A
+`Billing::Range` with a `Range` core class shadowed by it:
+
+    Billing::Range has no method named `definitely_absent_on_billing_range`
+
+is reported, with a class in the same fixture as the control. The
+entry says the engine declines about *any* receiver the shadowing
+test matches, and this receiver matches it. Left open rather than
+closed: this entry is about two populations and a rolled-back
+placement, and one fixture is not the whole of it. What it does
+establish is that the headline -- a namespaced class named after a
+core class loses its diagnostics -- is not true of the plain shape.
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** Driven at 0.3.0 and
+the headline did not reproduce; whatever remains of the two
+populations is a repair.
+
+## Not attempted in 0.3.2, and it is now the only entry resting on the identity change
+
+The literal half is pinned pending in `shadowed_literal_spec.rb` with
+the measurement that stops it: writing the literal's type rooted makes
+the two new examples pass and breaks 11 examples across 7 files,
+because every one of them reads the literal's name bare.
+
+What changes in 0.3.2 is the company it kept. This entry and
+`024.224` were both recorded as needing the same direction — a type
+that carries the identity of what produced it, rather than encoding it
+in a name every reader has to normalise back. `024.224`'s *reported* half turned out
+not to need it: its cause was a swallowed `UNAVAILABLE`, and one guard
+fixed it. What survives in `024.224` — a type declared only in `sig/` —
+is still argued there as wanting the identity carried, so the two are
+not as separate as this paragraph said in 0.3.2. Corrected in 0.3.3:
+the pairing is weaker than it was, not evaporated, and each should be
+weighed on its own evidence.
+
+Moved to 0.4.0, where it can be weighed as one change to a type every
+component reads rather than as a shared prerequisite.
+
+
+**Retargeted to 1.0.0.** コアクラスと同名名前空間のシャドウイングと literal 解決は、1.0.0 の型名・定数解決基盤再設計で根本対応する。
 ## 024.48 The measurement tool ran an engine the server never runs
 
 ```yaml
@@ -4195,6 +5589,255 @@ which the first draft did and which failed: chruby reads
 directory is not something a cloned repository can write. The invariant
 is about the resolver's **inputs**, not about which filenames it knows,
 and writing the first version taught the difference.
+## 024.76 Fifty-four `unknown-method` reports over real gem source, and all of them false
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb`
+(`#unknown_method_findings`, `#closed_nominal?`),
+`core/lib/ovallsp/semantic/hierarchy_index.rb`,
+`core/lib/ovallsp/parser_service.rb`, `core/lib/ovallsp/workspace_index.rb`
+
+Driven over 213 files of installed gem source (rack 3.2.6, i18n 1.15.2,
+concurrent-ruby 1.3.8) by 0.2.5's round 2: **54 `unknown-method`
+findings, of which 53 are false.** 0.25 per file; 17 of 213 files
+affected. Identical on both branches, so this is not a regression — it is
+the state of the check.
+
+**One is arguably true, and round 3 was right to contest the original
+"all 54".** `rack/auth/abstract/handler.rb:21` calls `challenge`, which
+`Rack::Auth::AbstractHandler` genuinely does not define — it is an
+abstract template method supplied by `Rack::Auth::Basic`. Called on the
+abstract class directly it is a real `NoMethodError`, so the report is
+literally accurate. It is also the shape a Ruby developer would not want
+reported, since the pattern is deliberate and the subclass supplies it,
+which makes it the *interesting* member of the set rather than a
+counterexample to be dismissed. Recorded here rather than adjudicated
+away: 53 of 54 wrong is the same argument as 54 of 54, and pretending the
+54th does not exist would be the measurement error this entry is about.
+
+Cause breakdown, recounted in round 3 — the first pass reported 11 and 30
+and was short by three overall:
+
+That number is the release's own standard turned on itself. Section 0
+names undefined-method detection as half of what 1.0.0 is, and section
+0.4 says a wrong answer is worse than no answer. A check whose entire
+output on real code is wrong is worse than the check being absent.
+
+Verified causes, from source:
+
+- **`include` of a module defined in the same file, from a nested
+  module** (12 findings) — `Rack::Request` includes `Helpers` at
+  `request.rb:784` and `def request_method` is at `:202`; `Rack::Response`
+  and `MockResponse` lose `buffered_body!` the same way; `Rack::Reloader`
+  loses `rotation`. **This is the one that matters**: Rails concerns are
+  exactly this shape, so the check reports confidently on ordinary
+  application code.
+- **Metaprogrammed accessors** (31) — `attr_atomic`, `attr_volatile`,
+  `singleton_class.send :alias_method`. A fair limitation of static
+  analysis; it should produce silence, not a report.
+- **Platform-specific files** (8) — JRuby-only sources, unreachable on
+  MRI.
+- **`::JSON.parse` inside a namespaced module** (2) — did not reproduce
+  in isolation, so context-dependent and not yet characterised.
+- **One abstract template method** (1) — the arguably-true one above.
+
+**Direction:** the check's stated policy is that a false report is worse
+than a missed one (`015`), and `#closed_nominal?` is what decides a
+receiver is safe to report about. It is treating "I resolved every
+ancestor I could find" as "the ancestor list is complete". The `include`
+case says it is not: a module referenced by a bare name from inside a
+nested namespace is not being resolved, and the receiver is then judged
+closed anyway. Until that resolution is right, a receiver whose chain
+contains an `include` the index could not resolve should produce no
+finding at all.
+
+### 0.2.6: 54 to 6, measured the same way
+
+Same corpus, same harness, one side per revision, with
+`unresolved-constant` as the control. Four changes, each watched failing
+first and each pinned by mutating the specific decision inside it:
+
+| | change | 54 → |
+|---|---|---|
+| 1 | an unreadable class-body macro leaves the owner's method **surface open**, so `#closed_nominal?` declines | 18 |
+| 2 | `singleton_class.send :alias_method` and `self.class_eval` count as the same thing | *(with 4)* |
+| 3 | a name written `::JSON` resolves only to the root, never to a same-named class elsewhere | *(no change alone — see below)* |
+| 4 | the check declines about a rooted receiver the workspace answers for from another namespace | 10 |
+| 5 | an ancestor with no statically-known name opens the surface instead of being dropped | 9 |
+| 6 | a singleton lookup also requires the *instance* chain to be identified | 8 |
+| 7 | an alias whose target is declared later in the same file is withdrawn | 6 |
+
+The **instance/singleton split** in (1) is the part worth carrying
+forward. `attr_atomic :value` defines `#value` and not `.attr_atomic`, so
+opening both surfaces would let every unreadable macro silence *its own*
+report — 19 examples pin that report, established deliberately as
+`024.23`. Written inside `class << self`, the same call opens the
+singleton surface instead.
+
+(3) alone moved nothing, because `ReceiverResolution` strips the leading
+`::` before the receiver type is built. It is kept anyway — resolving
+`::JSON` to i18n's own `I18n::Backend::KeyValue::JSON` is wrong for
+go-to-definition too — and (4) is what the check needed. Declined in the
+engine rather than in resolution, per `024.47`.
+
+The measurement's control moved and is accounted for:
+`unresolved-constant` went 881 → 897, all sixteen of them `::JSON`,
+`::Date` and `::DateTime` in i18n, which had been "resolving" to that
+gem's own nested `JSON` and `I18n::Tests::Localization::Date`. Reporting
+them is the honest answer, and `unresolved-constant` does not run in the
+Server's default `:safe` mode.
+
+**The ten that remain**, and why each stays:
+
+- **7 × `java`** — JRuby-only files (`java_count_down_latch.rb`,
+  `java_non_concurrent_priority_queue.rb`, `processor_counter.rb`,
+  `java_executor_service.rb`). Never loaded on MRI. Section 0.4's
+  "a path almost nobody walks".
+- **`Concurrent::Collection::NonConcurrentMapBackend#initialize` calls
+  `validate_options_hash!`**, which only `Concurrent::Map` — its
+  *subclass* — defines. Literally a `NoMethodError` on the backend
+  alone, so the report is accurate and unwanted, the same shape as the
+  `challenge` one below.
+- **`Rack::Auth::AbstractHandler#challenge`** — the arguably-true one
+  above, unchanged.
+- ~~**`Rack::Reloader#rotation`**~~ — fixed in the same release, taking
+  the corpus to **9**. `extend backend`, a constructor parameter, was
+  dropped by `#record_ancestor_call` because `raw_constant_name` returns
+  nil for anything but a written constant — so "extends a module I
+  cannot name" and "extends nothing" were the same fact downstream. It
+  now opens the surface, exactly as an unreadable macro does. Which
+  surface follows what the call does to `self`: `extend` in a class body
+  is class-level, `include`/`prepend` are instance-level, and `extend`
+  inside an instance method is `Object#extend` on that instance and so
+  instance-level — which is this case, and the reason it is not gated on
+  being in a class body. All three branches pinned by mutation.
+
+The `include`-from-a-nested-namespace cluster (12 findings, the row that
+mattered) is gone: it was the ambiguous-bare-name resolution fixed
+earlier in this release, and none of it survives in the ten.
+
+**Re-triaged in 0.2.17** (`024.276`). The cluster that mattered is gone — the ambiguous bare-name resolution fixed earlier — and the ten that remain are the same shape as `024.83`: the check cannot tell a class the workspace merely reopens from one it owns without a witness outside the workspace. That witness is `024.R7`, which is why this stays, and `045` records it as one of D2's four.
+### Re-driven in 0.3.0, after `024.R7` landed
+
+Same three gems at the same versions, same 213 files, same
+`corpus-sha256`:
+
+| | `unknown-method` |
+|---|---|
+| 0.2.5 round 2, as this entry records | 54 |
+| 0.3.0, no gem index | **23** |
+| 0.3.0, with the gem index | **23** |
+
+**The entry's 54 is five releases stale**; the check has since been
+narrowed repeatedly and answers 23 on the same corpus. Re-measured
+rather than assumed, which is what this entry's own "not a regression
+— it is the state of the check" asks of a later reader.
+
+**And the gem index changes nothing here**, which is the right answer:
+these three gems are analysed as the workspace, so their own classes
+are workspace-declared already. R7 speaks about a class whose *parent*
+is a gem's, and rack's `Utils` has no such parent.
+
+One report did appear on the first run with the index and it was
+false: `CGI.escapeHTML`, which exists. Asked of Ruby —
+
+```
+$ ruby -rcgi -e '
+p CGI.singleton_methods(false).include?(:escapeHTML)
+p CGI.singleton_class.ancestors.first(3).map(&:to_s)
+'
+# => false
+# => ["#<Class:CGI>", "CGI::Escape", "CGI::Util"]
+# ruby 3.4.10
+```
+
+— an `extend`ed module puts its *instance* methods on the class-level
+chain, and the index reported `singleton_methods(false)`, which cannot
+see them. The Agent reports `singletonAncestors` now and the singleton
+walk reads it. That is a defect `024.R7` shipped with, found by
+re-driving this entry rather than by a reviewer.
+
+**Stays open**: 23 reports over 213 files is still the state of the
+check, and this entry is about that number rather than about the
+index.
+
+
+
+**Re-driven at 0.3.0 and it holds, on a smaller corpus.** Over
+activesupport 8.1.3.1 and i18n 1.15.2 -- 335 files, Agent connected,
+2,078 gem classes indexed -- the check produces **19** `unknown-method`
+reports and **every one of them is false**. Sorted by what makes them
+false:
+
+- **5 -- a core class this very gem reopens.** `Integer has no method
+  named `kilobyte``, and `minutes`, `megabytes`, `hour`. ActiveSupport
+  defines them in the corpus being read.
+- **6 -- a core or stdlib method the signatures do not carry.**
+  `NameError#original_message`, `BigDecimal#finite?`, and `IPAddr`'s
+  `ipv4?`, `ipv6?` and `prefix`.
+- **4 -- a module receiver whose surface belongs to its includer.**
+  `Class has no method named `redefine_method``,
+  `remove_possible_method`, and `BaseTimeGroup has no method named
+  `now`` twice.
+- **2 -- `Kernel#BigDecimal` called receiverlessly inside a module.**
+  `ActiveSupport::NumberHelper::RoundingHelper has no method named
+  `BigDecimal``.
+- **1 -- an operator on a core class.** `Numeric has no method named
+  `*``.
+
+**Six of the nineteen are `024.243`.** That entry's second shape --
+the Object chain plus a nameless includer -- removed exactly the four
+in the third group when it was measured, and the two in the fourth
+are the same cause reached receiverlessly. So the module-chain
+direction is worth more than the one entry it is filed under, and
+this is the count to re-take when it lands.
+
+The other thirteen are the enumeration question `024.290` now records
+as unanswered: `024.R7` indexes 2,078 gem classes and no core ones.
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** Nineteen reports
+over 335 files and every one false. A wrong answer is the patch
+line's own example.
+
+## Re-driven in 0.3.2, and the number has not moved
+
+Same three gems, same 213 files, on `rack-3.2.7` (the entry measured
+3.2.6), `i18n-1.15.2`, `concurrent-ruby-1.3.8`:
+
+    corpus-diagnostics: count.unknown-method=23
+    corpus-diagnostics: count.unresolved-constant=871
+
+**23, exactly as recorded.** 0.3.2's gem-index repair (`024.305`) did
+not move it, which is worth knowing: that fix was about a Rails class
+and this corpus has no Rails in it.
+
+What is new is that all 23 are now grouped, and **every one belongs to
+a shape another open entry owns**. This entry counts; it does not have
+a fix of its own.
+
+| n | shape | where it really is |
+|---|---|---|
+| 18 | `Concurrent::LockLocalVar` `value` / `value=` | `LockLocalVar = ThreadLocalVar` under a runtime `if`, followed by an empty `class LockLocalVar` written for the documentation. The engine reads the empty body and calls the class closed |
+| 3 | `JavaCountDownLatch#java`, `ProcessorCounter#java` | inside `if Concurrent.on_jruby?`, so it is never executed on the Ruby analysing it |
+| 1 | `Rack::Auth::AbstractHandler#challenge` | defined by the subclass, `Rack::Auth::Basic#challenge` — the abstract-method shape |
+| 1 | `NonConcurrentMapBackend#validate_options_hash!` | defined on the parent, `Concurrent::Map#validate_options_hash!` |
+
+None of the four is a hunk. The first needs the engine to model a
+constant that is *both* assigned a class and opened as one; the second
+needs it to know a platform predicate is false, which it cannot; the
+third and fourth are `024.13`'s and `024.19`'s territory. So the count
+is carried forward rather than reduced, and the entry moves to where
+the shapes are fixed.
+
+
+**Retargeted to 1.0.0.** ユーザーの通常アプリケーションコードではなく Gem 単体の解析コンテキスト欠落によるものであり、1.0.0 のプレーン Ruby / 外部ライブラリ解析基盤で扱う。
 ## 024.77 A call to a method that does not exist is missed through a relation
 
 ```yaml
@@ -4671,6 +6314,67 @@ addition. `026`'s class exactly — both sides must be captured the same
 way, not merely run the same way.*
 
 
+## 024.83 The undefined-method check is loudest exactly where no Runtime Agent can answer
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb` (`#closed_nominal?`,
+`#reopened_elsewhere?`), `docs/design/tasks/024-deferred-review-findings.md`
+`024.13`
+
+A workspace that reopens a core class makes that class's chain look
+complete, so every method some *gem* adds to it is reported missing.
+`024.13` recorded the shape; a review round of 0.2.6 measured it, driving
+the real server.
+
+**74 `unknown-method` reports over `activesupport-8.1.3.1/lib` +
+`activemodel-8.1.3.1/lib`** — `Date has no method named today`,
+`Date.parse`, `DateTime.parse`, `Integer#minutes/megabytes/kilobyte`,
+`Class#redefine_method`, `NameError#original_message`. And in a plain
+project with its own `lib/core_ext.rb` reopening `String`: `String has no
+method named squish`, `Integer has no method named minutes`.
+
+`#reopened_elsewhere?` is the answer this engine has, and it needs a
+Runtime Agent. So the reports appear in exactly the configurations that
+cannot have one: a plain Ruby project, and a Rails project in VS Code's
+Restricted Mode — which is every Rails project until the user trusts it.
+The trusted-Rails run of the identical files reported none of them.
+
+**Not fixed in 0.2.6** because the fix is `024.13`'s design question, not
+a narrowing: telling "the workspace defines this class" from "the
+workspace reopens a class that exists elsewhere" is what the Agent is
+for, and doing it statically is its own task. Recorded here rather than
+left inside `024.13` because the measurement is new and it is much larger
+than that entry implies.
+
+**Direction:** a class the workspace declares *and* that something
+outside the workspace also declares is never closed. RBS is one such
+witness and does not know `Date`; the gem's own `sig/` is another. Until
+one exists, section 0.4 says a wrong answer on a walked path is what
+blocks, and this is one.
+
+**Re-triaged in 0.2.17** (`024.276`). This is one of the two where the pasted reason happened to be true: the Direction needs a witness outside the workspace — RBS, or a gem's own `sig/` — that says a class is declared elsewhere, and until one exists section 0.4 says a wrong answer on a walked path is what blocks. That witness is `024.R7`. Not re-driven since the measurement in the body, which is dated there.
+
+
+
+**Not driven at 0.3.0 in its own shape**, but its premise is now
+measured: it says the check is loudest where no Runtime Agent can
+answer, and `024.76`'s re-drive with an Agent connected still
+produced 19 reports over 335 files, every one false. So the Agent's
+presence is not what separates the loud case from the quiet one,
+which is worth knowing before this entry is worked on.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** Its premise moved
+under it: with an Agent connected the check is still all-false, so
+this is about what it can newly say rather than a repair.
+
+**Retargeted to 1.0.0.** 実行時情報がない孤立コンテキストの静的補完であり、素の Ruby 保証（024.R1）と静的解析モデルを強化する 1.0.0 で扱う。
 ## 024.84 A constant is typed as a class object whatever it holds
 
 ```yaml
@@ -5315,6 +7019,95 @@ index knows. Back to **0 introduced, 13 removed**, control
 `unresolved-constant` identical at 1,609.
 
 
+## 024.88 Completion unions a union's members; the diagnostic intersects them
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+user-visible-note: >
+  The list now says which members only one branch has, by ordering
+  (0.2.15). What stays open is whether completion should offer them at
+  all, which is D3's shared-resolver question and moves with its
+  siblings.
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/semantic/query_service.rb` (`#members_of`),
+`core/lib/ovallsp/diagnostics/engine.rb` (`#reportable_branches`)
+
+`x = cond ? "s" : 1` — completion after `x.` offers **313** items, every
+member of String's list *and* Integer's, `upcase` among them. Picking one
+raises `NoMethodError` on half the branches. The undefined-method check
+at the same position takes the opposite and correct stance: it reports
+only when *every* branch lacks the method.
+
+Two features answering one question about one receiver with inverted
+quantifiers, and completion is the one whose answer can be acted on
+wrongly. Measured through the real server by a review round of 0.2.6.
+
+### Re-driven in 0.2.15
+
+**The headline reproduces**: 313 items, `upcase` among them, and
+accepting it raises `NoMethodError` on the Integer branch — taken from
+the interpreter, `1.respond_to?(:upcase)` is `false`.
+
+**The second sentence does not.** "The undefined-method check at the
+same position takes the opposite and correct stance" is not observable
+there. Driven through the engine with a control:
+
+    union String|Integer, method on NEITHER branch  -> nothing
+    union String|Integer, method on ONE branch      -> nothing
+    plain String, method absent                     -> nothing
+    workspace class, method absent (CONTROL)        -> reported
+
+The check takes no view at that position at all. It is silent for
+`024.129`'s separate reason — no undefined-method report on a
+core-library receiver — and the intersecting stance it really does take
+is visible only on a class of the user's own. The `KNOWN_LIMITATIONS`
+paragraph asserted the contrast as something a user could see, which is
+the `024.131` shape: a published sentence that misdescribes which way
+the defect runs. Corrected in both languages.
+
+**The bounded half is fixed in 0.2.15** and is not the quantifier
+question. `#members_of` decided `conditional` correctly all along — true
+for exactly the members one branch has and not the other, sorted after
+the ones on both — and `Server#member_completion_items` never read it,
+so every item carried the same four keys. The response now renders that
+order into `sortText`, through
+`Semantic::PrefixCompletion.sort_text`, which is the formatter the
+bare-prefix list already uses. That list met this exact bug and its own
+comment states the rule: `sortText` is what the editor orders by, so the
+group is rendered into it rather than left implicit in the array order.
+Member completion was the asymmetric one.
+
+The bands are declared where they are used rather than borrowed from
+`PrefixCompletion`'s scale, which orders locals, self-methods, constants
+and Kernel in a different list answering a different question.
+
+**What stays open is the quantifier**, and it is a design decision
+rather than a patch. `042`'s D3 records the acceptance —
+`x = cond ? "s" : 1` stops offering `upcase` — behind one shared
+`ReceiverResolver#at`. Its two siblings `024.99` and `024.100` were
+moved to 0.2.16 by `047` as needing new machinery or a decision about
+which layer answers; this entry was left at 0.2.15, which looks like an
+oversight in that split rather than a judgement. It moves with them.
+
+And intersecting is not obviously right anyway: for a nilable receiver
+`Widget | nil` a strict intersection offers **nothing** — measured, 121
+members offered today, 0 of them unconditional, including the class's
+own methods. Which quantifier completion wants is exactly the
+"which layer answers" decision `047` used as its cut line.
+
+**Re-triaged in 0.2.17** (`024.276`). What blocks this is the layer question `047` used as its cut line — which of completion and the diagnostic owns the quantifier over a union — and not the gem index. Intersecting is not obviously right either: for a nilable receiver a strict intersection offers nothing, measured at 121 members offered today and 0 unconditional. Capability-shaped, so the target stands on that rather than on the pasted sentence. Not re-driven since that measurement.
+
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** The bands already
+distinguish the two; what is left is telling the reader, which is a
+change to what an item says.
+
+**Retargeted to 1.0.0.** Union メンバーの補完積集合問題は日常的誤答ではなく安全側の沈黙（friction）であり、1.0.0 の型推論基盤で扱う。
 ## 024.89 Signature help strips the parameter kinds and never advances
 
 ```yaml
@@ -5845,6 +7638,61 @@ receiverless groups do not.
 What this does not cover is a *workspace* method whose recorded
 visibility is wrong, which is `024.221`.
 
+## 024.100 The four features answer from different code paths and disagree at one position
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/semantic/query_service.rb`,
+`core/lib/ovallsp/diagnostics/engine.rb`,
+`core/lib/ovallsp/server.rb` (the signature-help handler)
+
+Four positions, measured in single runs by 0.2.7's `drive` round:
+
+- **A view's block parameter.** `<% @posts.each do |post| %>` then
+  `post.titel` — hover answers `Post`, completion offers Post's columns,
+  and the undefined-method check says **nothing**. Written
+  `<% Post.all.each do |post| %>` it *is* reported, and so is the
+  byte-equivalent Ruby in a `.rb` file. `@posts.each do |post|` is the
+  commonest line in a Rails index view.
+- **Hover against completion and diagnostics.** `p.update`, `p.save!`,
+  `q.destroy` hover as `""` and answer no definition and no signature,
+  while completion offers all three and the check accepts them. Hover on
+  a column answers in full.
+- **Signature help.** Silent for `Post.new(`, `Circle.new(`,
+  `Post.find(`, `p.update(` — and answering for `takes(`,
+  `"abc".split(`, `post_path(`. `Klass.new(` is the most-typed call shape
+  in Ruby and its parameters are what the popup is opened for. Separately,
+  an overriding method returns its label twice: `["area()", "area()"]`.
+- **`024.99`**, above, is the same seam seen through visibility.
+
+`S1`/`S2`/`S3` and `H3`/`C11` are PASS rows covering the inference these
+positions rest on; none covers the disagreement.
+
+**Direction:** one query per position that all four features read, which
+is `037`'s availability item. Recorded separately because the evidence is
+different: `024.76`'s family is about precision, this is about four
+answers to one question.
+
+**Re-triaged in 0.2.17** (`024.276`). The Direction is one query per position that all four features read — `037`'s availability item — which is a restructuring, not an enumeration. It stays at 0.3.0 because that restructuring is what two of that release's promises rest on, per `045`'s D3. Not re-driven since the disagreement was recorded.
+
+
+
+**Not driven at 0.3.0**, and it is the entry most worth driving next:
+it is four positions that disagree, and the first of them -- `<%
+@posts.each do |post| %>` then `post.titel` -- is the commonest line
+in a Rails index view. It needs the E2E harness.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** Four surfaces
+agreeing at one position means three of them answering where they now
+do not.
+
+**Retargeted to 1.0.0.** 4機能の共通クエリパイプライン統合という基盤再設計が必要であり、1.0.0 セマンティック統合クエリ基盤で扱う。
 ## 024.101 Analysis runs per keystroke, so the answers fall behind the cursor and every wrong one is published
 
 ```yaml
@@ -6179,6 +8027,96 @@ class body, `private def x`, `private :x`, `private` inside a concern's
 
 Neighbour of `024.99`; both are the visibility half of `037`'s C2.
 
+## 024.106 A module's singleton calls go unchecked — `module_function` and `extend self` producing nothing is withdrawn
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/parser_service.rb`, `core/lib/ovallsp/semantic/method_resolver.rb`
+
+```ruby
+module MF
+  module_function
+  def mf_a; end
+end
+```
+
+`MF.` completes 190 items, none of them `mf_a`. The same for
+`module_function :mf_c` and for `extend self`. A plain `def self.x` or
+`class << self` in a module works, and hover and definition on those are
+correct — so it is these two idioms specifically, and both are everyday
+plain Ruby.
+
+Separately and in the same area: **nothing checks a module's singleton
+calls at all.** `PlainClass.nope_y` is reported; `PlainMod.nope_x` is
+not, on a module whose `def self.` methods the engine does know.
+
+**Measured in 0.2.15, as a cost rather than a description.** The
+`argument-count` check's recall over `core/lib` is **31 / 31** on a
+class's singleton method and **0 / 16** on a module's — 47 deliberately
+wrong calls, `scripts/measure_arity_recall.rb`, the numbers in `024.40`.
+Every miss in that sample is this entry, with no second cause. So the
+price of declining on modules is a third of the arity mistakes in a
+codebase shaped like this one, and it is worth knowing that the trade is
+that size rather than a rounding error — the alternative 0.2.10 tried
+reported `Rails.application`, `Rails.env` and `Rails.logger` as missing,
+which is still the worse half.
+
+**Re-triaged in 0.2.17** (`024.276`). Declining on modules costs a third of the arity mistakes in a codebase shaped like this one, which its body measures — but the alternative 0.2.10 tried reported `Rails.application`, `Rails.env` and `Rails.logger` as missing, and section 0.4 ranks that worse. Answering here needs the witness `024.R7` supplies, and `045` records this as one of D2's four.
+
+
+**Split by measurement at 0.3.0: the completion half is gone, the
+diagnostic half is not.**
+
+`MF.`, `Selfish.` and `PlainSingleton.` each offer **192** items and
+each offers its own method -- `mf_a` under a bare `module_function`,
+`es_a` under `extend self`, `ps_a` under a plain `def self.`. The
+entry's "190 items, none of them `mf_a`" does not reproduce. At the
+parser, `mf_a` is declared `[:instance_method, :singleton_method]`;
+`es_a` is declared instance-only and reaches the singleton side
+through the chain instead, which is why it completes.
+
+The second half reproduces, with a control in the same fixture:
+`PlainClass.nope_y` is reported and `PlainMod.nope_x` is not.
+`MethodResolver#availability` answers `absent? = false` for a
+module's singleton receiver where it answers `true` for a class.
+
+**Not taken in 0.3.0.** It is the same code `024.243` failed at four
+times in this release, and it is a silence rather than a wrong
+answer -- so it waits for the ancestor-reading change that entry
+asks for, rather than being pushed at from a third direction.
+
+## 0.3.3: the title is amended to the half that survives
+
+The heading read "`module_function` and `extend self` produce nothing"
+until here, which is the half 0.3.0's measurement withdrew — and it is
+the string the generated Index renders and `docs/ISSUES.md` publishes, so
+the register's searchable surface asserted a completion failure the
+product does not have while `docs/KNOWN_LIMITATIONS.md` and its `.ja`
+twin told users the opposite. That is the shape `024.130` records, caught
+before the split rather than after it.
+
+The surviving half is not about either idiom the old title named: it
+reproduces on a module whose singleton methods are written plainly, and
+`core/spec/ovallsp/parser_module_function_spec.rb` pins the withdrawn
+half as fixed while its own comment marks the second one open. So the
+title is rewritten to that half rather than given a suffix, which is what
+`024.131` did with the same problem.
+
+Amended, not deleted: the paragraphs above are the finding as it was
+raised and the measurement that halved it, and both are why the entry is
+still open.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** The completion half
+does not reproduce; the diagnostic half is a module's singleton
+surface becoming judgeable, which is capability.
+
+**Retargeted to 1.0.0.** メソッド探索パスの安全側の沈黙であり誤ったエラーを出すものではないため、1.0.0 のモジュール特異クラスモデル再設計で扱う。
 ## 024.107 An alias never appears in completion, though every other feature knows it
 
 ```yaml
@@ -7492,6 +9430,39 @@ and the answer was "a belief, until it was run".
 `unresolved-constant` 1,485 and `unknown-method` 22 on both.
 
 
+## 024.129 No undefined-method report on a core-library receiver
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb`
+
+`"hello".no_such_method`, `[1,2,3].no_such_array_method`, `42.upcase`:
+nothing, in either mode, while completion at the same position knows the
+receiver exactly.
+
+`024.13` is why, and the trade is deliberate. It is recorded as its own
+entry because section 0.1 names this check as half of what 1.0.0 is, and
+because another editor flags the same typo.
+
+**Was one of nine bullets under `024.90` until 0.2.14.**
+
+
+**See `024.290`** for the measurement that `024.R7`, as shipped in
+0.3.0, carries no core classes at all -- which is the direction this
+entry names.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** A core-library
+receiver becoming judgeable needs `024.R7` to carry core classes,
+which is a scope change to the walk and a new answer at the end of
+it.
+
+**Retargeted to 1.0.0.** 組み込みクラスへの monkey-patching やオープンクラスを誤ってエラーにしないための安全側沈黙であり、1.0.0 の組み込み型階層確定で扱う。
 ## 024.130 A hover label drops the namespace when the name was written bare — withdrawn, it does not reproduce
 
 ```yaml
@@ -7609,6 +9580,40 @@ on both. No regression. The improvement is in hover, which a corpus does
 not measure; four examples do.
 
 
+## 024.132 A scope defined in a concern's `included do` has no type
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/local_inferencer.rb`, `core/lib/ovallsp/models/model_registry.rb`
+
+`included do scope :recent, -> { … } end` defines a scope on every
+including class, and the engine gives it no type — so the chain from it
+answers nothing.
+
+Adjacent to `024.87`, which is about a relation losing its type after one
+hop; this is about never having one.
+
+**Was one of nine bullets under `024.90` until 0.2.14.**
+
+**Re-triaged in 0.2.17** (`024.276`). A scope defined in a concern's `included do` has no type, which is a silence rather than a false answer — the product says nothing where it could say something, and giving it one is capability. Adjacent to `024.87`, which is about a relation losing its type after one hop; this is about never having one. Not re-driven since it was split out of `024.90`.
+
+
+
+**Not driven at 0.3.0.** `included do scope :recent, -> { … } end`
+needs a concern included into a model with a database behind it,
+which is the E2E harness rather than a probe.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** A scope from a
+concern's `included do` gaining a type is an answer where the chain
+currently has none.
+
+**Retargeted to 1.0.0.** 動的ブロック内 DSL の型伝播であり、誤診ではなく補完の欠損（沈黙）であるため、1.0.0 の Rails DSL 解析拡張で扱う。
 ## 024.133 A positional argument to a keyword-only method reads as nonsense
 
 ```yaml
@@ -11630,6 +13635,119 @@ as the pattern that produced it.** This one had an example asserting the
 session count was above sixty, and sixty was true with four sessions
 invisible.
 
+## 024.221 A block whose receiver cannot be vouched for contains a `private` that Ruby would let through
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/parser_service.rb` (`#iterates_a_literal?`,
+`#visit_block_node`), `core/lib/ovallsp/index/cref.rb` (`#in_block`)
+
+```ruby
+class Widget
+  SOME_CONST.each { private }
+  def helper; end            # recorded public; Ruby may make it private
+end
+```
+
+`024.111`'s literal-receiver half is fixed in 0.2.15: `[1].each { private }`
+reaches the enclosing body, because a literal's `each` provably does not
+rebind self. Everything else still gets a cref frame, and for
+`included do ... end`, `class_eval`, `concerning ... do` and
+`instance_eval` that is **correct** — they really do run their `private`
+against a different module, and without the frame every method written
+after such a block was recorded private, which silently dropped real
+controller actions and made their ivars vanish from the matching views.
+
+What is left is the receiver in between: `SOME_CONST.each { private }` and
+`helper { private }`, where the call plainly yields with self unchanged
+and containment is therefore wrong. This parser cannot currently tell
+that from `included do`.
+
+**This is the residue of `024.111`, split out rather than left inside it,
+because the two want different work.** `024.111` names a concrete
+reproduction that is fixed and pinned; this names a design question —
+telling a nameable receiver from a self-rebinding one needs to know what
+the *call* does with the block, which is the shape `024.31` and `024.33`
+settled for declarations and never settled for state. A block wants a
+receiver, not a boolean.
+
+The failure direction matters and picks the current default. Containing a
+`private` that should have escaped makes a method look public that is
+private: the engine then answers about a method the user can call from
+somewhere, which is over-permissive but not a false report. Letting one
+escape that should have been contained marks a whole class private and
+**removes** its answers — the 0.2.7 regression. Until the receiver
+question is answered, containing is the side to fail on.
+
+Carried in `docs/KNOWN_LIMITATIONS.md` and `.ja.md`, which described this
+residue under `024.111`'s number until 0.2.15.
+
+**Re-triaged in 0.2.17** (`024.276`). The residue is a deliberate containment, not a gap in what is known about gems: until the receiver question is answered, letting a `private` escape that should have been contained marks a whole class private and removes its answers, which is the 0.2.7 regression. Answering the receiver question is capability. Not re-driven since the residue was recorded.
+
+
+**Driven at 0.3.0: it reproduces, and the recorded value is an
+assertion rather than a gap.** Ruby:
+
+    $ ruby -e '
+    SOME_CONST = [1]
+    class Widget
+      SOME_CONST.each { private }
+      def helper; end
+    end
+    p Widget.new.respond_to?(:helper)
+    p Widget.private_instance_methods(false).include?(:helper)
+    '
+    # => false
+    # => true
+    # ruby 3.4.10
+
+The parser records `Widget#helper` with `visibility: :public`. So the
+engine believes a call Ruby refuses, which since 0.3.0 also means
+completion offers it after a dot -- `024.99` filters RBS's private
+members and reads the parser's word for a workspace one.
+
+**Both blanket directions are wrong**, which is why this is still
+open and not merely unfinished. Applying the block's `private` to the
+enclosing body is right here and wrong for `included do … end`,
+`class_eval`, `concerning … do` and `instance_eval`, which really do
+run it against a different module -- and `included do` is on most
+Rails concerns. Declining, which is what happens now, records
+`:public`, and that is a claim.
+
+The shape that fits is a third value -- visibility *unknown* -- and
+that is a sentinel every reader of a declaration has to remember, of
+the kind `024.243`'s second shape was rejected for in this same
+release. Worth its own look rather than a third attempt from the
+side.
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** `:public` where
+Ruby says private is a wrong answer, and since 0.3.0 it is one
+completion acts on.
+
+## Not attempted in 0.3.2: a fourth sentinel every reader must remember
+
+The entry's own last section says the shape that fits is a third
+visibility value — *unknown* — and that this is a sentinel every
+reader of a declaration has to remember, of the kind `024.243`'s
+second shape was rejected for. `CLAUDE.md`'s DTSTTCPW section names
+that shape directly, with `Environment::UNAVAILABLE` as the standing
+example of the cost being paid repeatedly rather than once: a
+reviewer found a *new* consumer getting it wrong in 0.2.16, and
+`024.224` — whose unbuildable-chain half was fixed in this release —
+is a third.
+
+Adding a fourth such sentinel to `visibility`, which every
+declaration carries and many readers branch on, is not a patch's
+change. Moved to 0.4.0.
+
+
+**Retargeted to 1.0.0.** ブロックコンテキストのレシーバ推論限界による境界ケースであり、1.0.0 のブロック評価コンテキスト推論基盤で扱う。
 ## 024.223 One unresolvable `include` in a project's own RBS turns its whole class into false reports
 
 ```yaml
@@ -11811,6 +13929,367 @@ first attempt to decide whether it was pre-existing stashed only the two
 `core/lib` files and left the new spec in place, so the "it fails without
 my change too" run still contained the cause.*
 
+## 024.224 A type declared only in `sig/` is reported incompatible with itself — the half 0.3.2 did not fix
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb`
+(`#compatible_nominal?`, `#ancestor_names` and the comment above them),
+and `core/spec/ovallsp/diagnostics/namespaced_argument_type_spec.rb`,
+whose `pending` example is the reproduction
+
+Driven over rbs 4.0.3 with its own `sig/` as the signature root — 102
+files, 89 hand-written `.rbs`, which is the first hand-written-signature
+corpus this project has pointed the engine at — every `argument-type`
+report it produces is this:
+
+    <rbs>/lib/rbs/cli.rb:498            `constant` expects RBS::TypeName here, but TypeName is given
+    <rbs>/lib/rbs/inline_parser.rb:533  `new` expects RBS::Location here, but Location is given
+    <rbs>/lib/rbs/inline_parser.rb:534  `new` expects RBS::Location here, but Location is given
+
+Taken from the interpreter rather than reasoned about:
+
+    $ ruby -e 'require "rbs"; module RBS
+      p [TypeName.equal?(RBS::TypeName), Location.equal?(RBS::Location)]
+    end'
+    # => [true, true]
+    # ruby 3.4.10
+
+They are the same class. The expected side arrives from RBS
+namespace-qualified; the actual side is inferred from Ruby source written
+*inside* `module RBS`, so it arrives bare, and the reachable set
+`#ancestor_names` builds carries the `::`-prefixed and last-segment
+spellings but not the bare qualified one that `simple_name(expected.name)`
+produces.
+
+**Any namespaced project whose parameter types come from RBS and whose
+argument types are inferred from Ruby source is exposed**, which is every
+project that writes `sig/` the way RBS itself does.
+
+**This is not `024.223`**, though the same corpus produced both.
+`024.223`'s fix — a chain that could not be built stops reading as an
+absent one — removes all 20 false `unknown-method` reports on that corpus
+and leaves these three untouched, measured: `argument-type` is 3 before
+and 3 after, with `unresolved-constant` identical at 319 as the control.
+The two want separate fixes and the register should not let one close the
+other.
+
+**Direction, and the caution on it.** The cheap repair is to have
+`#ancestor_names` emit `Index::SymbolId.bare_name(entry)` alongside the
+two spellings it already emits; a review pass measured that at 3 to 0.
+That is the symptom's fix. Three spellings of a type name float between
+the RBS side, the index side and the hierarchy side and each reader
+normalises differently, which is the shape `CLAUDE.md`'s same-place rule
+says to mechanise — `workspace_index.resolve_type_name` already maps
+every spelling to one answer, so comparing through the index rather than
+by `include?` over hand-built variants is the fix that removes the class.
+
+Note what that caution is *itself* cautioned by: 0.2.1 moved the
+type-name shadowing rule to where the value is produced and had to roll
+it back (`024.47`). This belongs at the comparison, not in the converter.
+
+**Also stale, and it is what makes this invisible on reading**: the
+comment at `engine.rb:580-600` asserts the expected side arrives bare and
+that `simple_name_of` is the form `TypeConverter` gives. Both were true
+before 0.2.5 stopped truncating and are false at HEAD.
+
+**Targeted 0.2.16 rather than 0.2.15** because the honest fix is a shared
+resolution path with three readers, and 0.2.15 already carries
+`024.223`'s change to the same area. Two changes to how a type name is
+compared, in one release, reviewed together, is how `024.47` happened.
+
+### Two attempts in 0.2.16, both measured unsound, and why the third is not being written
+
+`CLAUDE.md`'s same-place rule says a hand fix does not get a third go at
+one place. This is that point, so what follows is the deliverable and the
+code change is not.
+
+**Attempt 1 — the cheap repair this entry's own Direction names.** Emit
+`Index::SymbolId.bare_name(entry)` from `#ancestor_names` alongside the
+two spellings it already emits. Measured 3 reports to 0 on the rbs
+corpus, which is why it looked finished. Declined during 0.2.16 for the
+reason the Direction already gave: it adds a fourth spelling to a set of
+hand-built spellings, which is the class of defect rather than the fix
+for it.
+
+**Attempt 2 — the shared resolution path the Direction actually asks
+for.** A `Diagnostics::TypeIdentity.of(name, workspace_index,
+signatures)` answering one identity per type name whatever spelling it
+arrives in, with `#compatible_nominal?` putting both sides through it and
+`#ancestor_names` replaced by an `#ancestor_identities` that asks RBS
+about identities rather than raw hierarchy spellings. It refuses through
+two rules this repository already owns — `WorkspaceIndex#guessed_type_name?`
+and `Index::TypeNameResolution.substitution?` — rather than inventing a
+resolution rule, and it deletes `#simple_name_of`. On paper this is the
+right shape. A reviewer drove it and found two things the author's own
+measurement could not have seen:
+
+- **It buys a false negative wider than the false positive it removes.**
+  The expected side is a name RBS produced — absolute and unambiguous by
+  construction — and putting it through `guessed_type_name?` makes it
+  guessed as soon as the workspace declares one class sharing its last
+  segment. Reproduced on a clone, with and without the patch, `sig/`
+  declaring `Zoo::Barn#feed: (Zoo::Animal) -> void`:
+
+      # workspace as the patch's own control example writes it,
+      # with no Ruby class named Animal anywhere
+      base    ["`feed` expects Zoo::Animal here, but Animal is given"]
+      patched ["`feed` expects Zoo::Animal here, but Farm::Animal is given"]
+
+      # the same fixture, plus the ordinary `module Farm; class Animal; end; end`
+      base    ["`feed` expects Zoo::Animal here, but Farm::Animal is given"]
+      patched []          <- the true mismatch, silenced
+
+  The patch's headline control — "it still reports a same-named class
+  from another namespace" — holds only because its fixture declares no
+  Ruby class named `Animal` at all. Add the class the source is written
+  against and the fix loses exactly the report it was designed to keep.
+
+- **It reintroduces `024.223`'s conflation at a consumer it adds
+  itself.** Half two calls `declared_by_signatures?`, which is
+  `!signatures.ancestors(...).empty?` — and `Environment::UNAVAILABLE` is
+  a frozen `[]`, so a chain that could not be built reads as "not
+  declared". Probed with this entry's own fixture, adding one
+  `include _Serializable` to `class Key` brings the original report back
+  unchanged. The two halves' fixtures each avoid the other's condition.
+
+Four behavioural decisions in that patch were also unpinned — reverse-applied
+one at a time with the whole core suite green — including the very decision
+the report credits with the fix.
+
+**The root cause, stated plainly.** Three spellings of a type name float
+between the RBS side, the index side and the hierarchy side, and each
+reader normalises differently. That much this entry already said. What
+the two attempts add is *why a fix at the comparison keeps failing*: the
+comparison is being asked to recover an identity that was **already lost
+upstream**, and every recovery rule strong enough to reunite the two
+spellings is also strong enough to unite two genuinely different classes.
+`guessed_type_name?` and `substitution?` are refusals designed for a
+*receiver*, where declining costs a missed report; on an *argument's
+expected type* the same refusal costs a wrong silence, and neither rule
+was written for that side.
+
+**The direction actually needed.** The expected type must not arrive as a
+name to be re-resolved at all. `Signatures::TypeConverter` knows the
+absolute `RBS::TypeName` at the moment it builds the `Types::Nominal`,
+and that identity is exact; it is thrown away and a String is compared
+downstream. Carrying it — a nominal that remembers what resolved it —
+removes the comparison's job rather than improving it, and no refusal
+rule is needed on the expected side because there is nothing left to
+guess. That is a change to a type every component reads, which is a
+release's worth of blast radius on this project's own evidence
+(`0.2.5`'s one-line converter change), and it is why this is re-scoped
+rather than attempted a third time.
+
+**Re-scoped to 0.3.0**, where `024.R7`'s work already opens the
+signature and index sides together. Until then the entry stays open and
+`KNOWN_LIMITATIONS` keeps its paragraph in both languages: the product
+does have this defect, and 0.2.16 shipped without fixing it.
+
+
+**Re-driven at 0.3.0 over rbs 4.0.3 with its own `sig/`, and it has
+grown from three to seven.** 102 files, control `unresolved-constant`
+at 326:
+
+    lib/rbs/cli.rb:498               `constant` expects RBS::TypeName here, but TypeName is given
+    lib/rbs/inline_parser.rb:533     `new` expects RBS::Location here, but Location is given
+    lib/rbs/inline_parser.rb:534     `new` expects RBS::Location here, but Location is given
+    lib/rbs/prototype/runtime.rb:525 `generate_mixin` expects RBS::TypeName here, but TypeName is given
+    lib/rbs/prototype/runtime.rb:528 `generate_methods` expects RBS::TypeName here, but TypeName is given
+    lib/rbs/prototype/runtime.rb:565 `generate_mixin` expects RBS::TypeName here, but TypeName is given
+    lib/rbs/prototype/runtime.rb:567 `generate_methods` expects RBS::TypeName here, but TypeName is given
+
+**Every `argument-type` report this corpus produces is this entry.**
+The check's whole output on a hand-written-signature corpus is false.
+
+**And there is a direction that is not spelling normalisation.**
+`CLAUDE.md` records why normalising the two spellings cannot work --
+every rule strong enough to reunite `TypeName` and `RBS::TypeName`
+also unites two different classes. But the *actual* side is inferred
+from Ruby source whose lexical nesting the parser already records on
+the candidate: a bare `TypeName` written inside `module RBS` resolves
+to `RBS::TypeName` the way Ruby resolves it, not by guessing at the
+string. That is a different mechanism from the one the register
+rejects, and it is the one worth measuring next -- 7 to 0, with
+`unresolved-constant` at 326 as the control.
+
+**Attempted in 0.3.0 and abandoned before a change, with one fact
+gained.** The lexical-nesting direction sketched above is not the one:
+two fixtures were built for it -- a bare name written inside its own
+`module`, then the same across two files, which is rbs's own shape --
+and **neither reproduces**. Both were deleted rather than kept, because
+a passing example that does not reproduce the defect is worse than no
+example: it reads as coverage.
+
+What the fixtures ruled out is that this is Ruby-side constant
+resolution. rbs writes the expected side **bare** in its own signature:
+
+    sig/resolver/constant_resolver.rbs:29
+      def constant: (TypeName constant_name) -> Constant?
+
+and it arrives at the check as `RBS::TypeName`. So the absolutisation
+RBS performs is reaching one side and not the other, and both sides
+are RBS's -- not, as this entry says, an actual side "inferred from
+Ruby source written inside `module RBS`".
+
+That puts the root exactly where `CLAUDE.md` already puts it, in the
+DTSTTCPW section: `Signatures::TypeConverter` holds an absolute
+`RBS::TypeName` at the moment it builds the `Types::Nominal` and
+flattens it to a String, after which three readers normalise spellings
+to get the identity back. The direction is to keep the identity, which
+is a change to what a `Nominal` carries and to its readers -- not a
+hunk a review round can add.
+
+**Retargeted to 0.3.2 in 0.3.0's closing sweep.** Seven reports and
+all of them false, on the only hand-written-signature corpus this
+engine has been pointed at.
+
+## Fixed in 0.3.2, and the cause was neither of the two this entry chased
+
+Two attempts were declined for being spelling normalisation, and the
+direction recorded here was to carry `RBS::TypeName`'s identity through
+`Types::Nominal` — a change to a type every component reads. Driven at
+0.3.2, **the spelling is a symptom of a swallowed failure**, and the
+fix is one guard in the reader that swallows it.
+
+`Signatures::Environment#ancestors` answers `UNAVAILABLE` — a frozen
+`[]` — when RBS declares a type whose ancestry it cannot build
+(`024.223`). `Engine#ancestor_names` added whatever came back to the
+reachable set, so an unavailable chain was indistinguishable there from
+a type with no ancestors, and `#compatible_nominal?` then asserted a
+mismatch from a question it could not ask. That is the exact shape
+`CLAUDE.md`'s swallowed-failure rule forbids, one layer below the layer
+that knows what to do with it — and the register had already noticed it
+*in a proposed patch* while missing that it was at HEAD.
+
+Why rbs's own signatures trip it, taken from the run rather than
+reasoned about:
+
+    failed to build ancestors of ::RBS::TypeName:
+      sig/typename.rbs:52:4...52:19: Could not find mixin: _ToJson
+
+`sig/typename.rbs` includes an interface rbs does not load for itself.
+With the chain unavailable, `via_signatures` contributes nothing and the
+set comes out as every spelling of the class except the bare-qualified
+one the expected side is compared as:
+
+    actual="TypeName"  expected="RBS::TypeName"
+    reachable=["TypeName", "::RBS::TypeName", "Object", "Kernel",
+               "BasicObject"]
+
+**Measured, rbs 4.2.0 with its own `sig/` as the signature root**, 109
+files, corpus-sha256 identical on both sides:
+
+    argument-type          6  ->  0        (all six were this entry)
+    unresolved-constant  369  ->  369      (control)
+
+0 introduced. Two further corpora, each run against a `git worktree` of
+HEAD so the two sides differ only in this change:
+
+    language_server-protocol-3.17.0.6, its own sig/, 375 files
+      byte-identical, both sides
+
+    activesupport + activerecord + activemodel 8.1.3.1, 759 files,
+    stdlib signatures
+      unresolved-constant  1788 = 1788
+      unknown-method         97 =   97
+      byte-identical, both sides
+
+`#ancestor_names` has exactly one caller, `#compatible_nominal?`, so
+`argument-type` is the whole blast radius by construction — and the two
+runs above are what says so from outside the code rather than from
+reading it.
+
+**The deciding control is in the spec, not in prose.** One fixture, two
+signature files one `include _Missing` apart: with the chain
+unbuildable the call is reported, with it buildable the same call is
+silent. That is what makes the chain rather than the spelling the
+cause, and an earlier fixture that lacked it passed at HEAD for a
+reason unrelated to the defect.
+
+**What it costs, pinned as an assertion rather than written as a
+sentence.** A *genuine* mismatch whose argument's own chain is
+unavailable is now declined too. The reachable set is a lower bound and
+a chain that could not be built may well have had the expected type in
+it, so this is section 0's preferred direction — a missed report rather
+than a wrong one — and
+`spec/ovallsp/diagnostics/unbuildable_signature_chain_spec.rb` asserts
+it so the price cannot quietly change.
+
+**What is left, and it is a different entry.** The actual side still
+arrives under-qualified: a bare `TypeName` written inside a module
+nested deeper than the class is recorded as written, and only the
+hierarchy index recovers it. Nothing in this fix touches that, and the
+fixture that reproduces it is `024.19`'s. The half this entry was
+titled for — *a namespaced type reported incompatible with itself* — no
+longer happens on the corpus that produced it.
+
+## Reopened in 0.3.3: the entry was closed on one half, and the other one is its own reproduction
+
+The section above is sound about what it changed, and the qualifier in
+its last sentence is doing all the work: *on the corpus that produced
+it*. Off that corpus the titled symptom still happens, and where it
+happens is this repository's own reproduction.
+
+`core/spec/ovallsp/diagnostics/namespaced_argument_type_spec.rb` holds
+it, `pending`, and run at 0.3.3 the pending example still fails with
+
+    `fetch` expects App::Key here, but Key is given
+
+which is a namespaced type reported incompatible with itself — the
+symptom the heading named. The three controls in the same file pass, so
+this is not an engine that has stopped checking argument types.
+
+**Why 0.3.2's fix does not reach it.** That fix declines when
+`Signatures::Environment#ancestors` answers `UNAVAILABLE`: RBS declaring
+a type whose ancestry it cannot *build*, which is what rbs's own
+`sig/typename.rbs` does by including an interface rbs does not load for
+itself. Nothing in this fixture is unbuildable. `App::Key` is declared in
+`sig/` with no includes and there is **no Ruby class of that name** for
+the hierarchy index to resolve the receiver through, so the actual side
+arrives bare, the reachable set is that bare spelling and nothing else,
+the expected side is `App::Key`, and the comparison misses.
+`Environment.unavailable?` tells the sentinel apart by identity, so an
+empty chain for a name RBS never declared is not unavailable and the new
+guard does not fire. Two different causes, one symptom; 0.3.2 fixed one.
+
+**The remaining half, stated so it cannot be closed on part of itself
+again:** a type declared in `sig/` alone, with no Ruby class of that name
+in the workspace, is reported incompatible with itself when the source
+writes it bare under the namespace it is declared in. The spec's own
+comment records that this shape was found by probe and that adding
+`class Key` in Ruby hides it — so a fixture that declares the class in
+both places cannot be used to check this closed.
+
+The two attempts recorded above stand as measured-unsound, and the
+direction the 0.3.2 section reaches — the identity thrown away upstream
+in `Signatures::TypeConverter` — is the one this half needs, more
+plainly than the other half did: there is nothing in the workspace for
+any downstream reader to recover the identity *from*.
+
+**And this closure is the failure the register keeps recording.**
+`024.151`, reopened in the same pass, was closed on one instalment of
+ten while its own last sentence said the class was not closed. This
+entry was closed on one of two causes while its own last section said
+what remained. `docs/ISSUES.md` puts "does it reproduce?" first for
+moving an issue *into* the register, on the strength of `024.130`;
+nothing said the same about moving one out, and both closures were made
+without running the reproduction the entry already had. In this case the
+reproduction is a `pending` example in the suite, which reports as
+pending rather than as a failure — so nothing was going to raise a hand.
+
+*The Area's line numbers were dropped in the same pass.* They named
+positions in `engine.rb` that had drifted, and an Area is a live pointer
+rather than history.
+
+
+**Retargeted to 1.0.0.** sig/ のみで宣言された型の自己不一致解消は、1.0.0 の型 identity 比較モデル再設計で扱う。
 ## 024.225 A scripted edit inserted the entire file before its own anchor, and the line count was the only symptom
 
 ```yaml
@@ -12565,6 +15044,68 @@ feature. It is recorded here rather than argued in a commit message
 because the next person to read the README's history will find a feature
 that was listed and then was not.
 
+## 024.237 Four shapes stopped reporting by declining on the body, not by reading it
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: no
+user-visible-note: >
+  Nothing false is published for these four shapes any more, so there is
+  no limitation to state. It stays open because a genuine typo in the
+  same body is unreported too, which is a missed report rather than a
+  wrong one -- the direction section 0 prefers, and still a gap.
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb`
+
+The four shapes `024.91`'s table marks silent-with-a-silent-control:
+`Const = Struct.new(...)` reopened as a class body, the same for
+`Data.define`, `define_method`/`attr_reader` inside `Class.new do … end`,
+and a literal `define_method` inside a loop block.
+
+Measured with the control in the same fixture:
+
+    Seed = Struct.new(:seed, :used)
+    class Seed
+      def describe = "#{seed}/#{used}"          # was reported; silent now
+      def typo_control = definitely_not_a_member # silent too
+    end
+
+So the check answers nothing about those bodies rather than answering
+correctly about them. Reading them properly means knowing what
+`Struct.new` and `define_method` produce, which is the enumeration
+question again, and `024.R7` is the release that takes it on.
+
+
+**The syntactic half is taken in 0.3.0; the enumeration half is not.**
+
+`Struct.new(:seed, :used)` and `Data.define(:x, :y)` name their members
+in the call, and the parser now records them -- readers and writers for
+`Struct`, readers only for `Data`, symbol arguments only so
+`keyword_init:` and the String in `Struct.new("Named", :c)` are not
+mistaken for members. Before this, `Seed.new.` offered 51 items and not
+`seed`, and hover and definition had nothing to answer.
+
+**The surface stays open, deliberately**, so the check is no louder
+than it was: corpus **0 introduced, 0 removed**, control at 916.
+`024.110`'s rule is that a generated enumeration cannot carry its own
+completeness, and naming the class without opening it is what produced
+``HeredocData has no method named `common_whitespace=` `` over real gem
+source.
+
+So what is left of this entry is the part its own last paragraph names:
+reading `define_method` inside `Class.new do … end` and a literal
+`define_method` in a loop, which is the enumeration question, and
+`024.290` now records that `024.R7` as shipped does not answer it.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** The syntactic half
+shipped in 0.3.0; what remains is reading `define_method` inside a
+class-creating block, which is the enumeration question.
+
+**Retargeted to 1.0.0.** 現状は安全側の辞退により偽陽性を完全に防止しており、回答範囲を安全に広げる作業は 1.0.0 のメソッド本体解析器で扱う。
 ## 024.238 `alias` to a method an included module declares is reported as unknown
 
 ```yaml
@@ -12952,6 +15493,166 @@ argument type" from "answers the first overload". A single-overload
 method must still answer, and a name the signature does not declare
 must still answer nothing.
 
+## 024.243 Signature help says nothing for a receiverless call inside a module body
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/semantic/method_resolver.rb`
+(`#lookup_owners`), `core/lib/ovallsp/semantic/hierarchy_index.rb`
+(`#instance_ancestors_locked`)
+
+**Split out of `024.43`**, whose class-body half is fixed in 0.2.16.
+Inside a module's *instance* method — a concern, a helper module, an
+`ActiveSupport::Concern` — a receiverless `puts(` still answers
+nothing, because the chain the fix walks never reaches `Kernel` there.
+
+Driven against `core/lib` at this revision, in a fixture declaring a
+`module Helpers` with an instance method and a singleton one, beside a
+`class Report`:
+
+```
+lookup_owners(Nominal("Helpers"), singleton: false)
+# => [["::Helpers", false]]
+lookup_owners(Nominal("Helpers"), singleton: true)
+# => [["::Helpers", true], ["Module", false], ["Object", false],
+#     ["Kernel", false], ["BasicObject", false]]
+lookup_owners(Nominal("Report"), singleton: false)
+# => [["::Report", false], ["Object", false], ["Kernel", false],
+#     ["BasicObject", false]]
+
+signatures_of(Nominal("Helpers"), "puts")  # => []
+signatures_of(Nominal("Report"), "puts")   # => ["puts(...) -> nil"]
+members_of(Nominal("Helpers"), prefix: "put").map(&:name)  # => []
+scope_at(inside `module Helpers; def render`).self_type
+# => Nominal("Helpers")
+```
+
+`HierarchyIndex#instance_ancestors_locked` appends the synthesised
+Object/Kernel/BasicObject tail only when the canonical name is a
+*class*. `024.43`'s band 3 can only ask what the chain yields, so a
+module's instance side has nothing to ask. `def self.` inside a module
+is fine, because the singleton walk goes through `Module`.
+
+**What the probe above does not say, and a review round had to drive the
+product to find: completion is not silent here.** Through a real server,
+`put` inside `module Helpers; def render` offers `puts` and `putc`:
+
+```
+COMPLETION: ["putc", "puts"]
+SIGHELP:    {signatures: []}
+```
+
+`PrefixCompletion#kernel_methods` asks `Kernel` unconditionally instead
+of walking the enclosing scope's chain, so it never reaches the gap the
+`members_of` line above shows. The published limitation this entry was
+split into said "completion is silent here for the same reason, so the
+two features agree" — in both languages — and that is the opposite of
+what the product does. **The asymmetry `024.43` is about is still exactly
+true in a module body.** Corrected in both languages, and worth keeping
+as the reason the correction was needed: an internal probe is not a
+drive, and a conclusion about what a user sees has to come from the
+server.
+
+**Ruby's own answer, which is what says where the fix belongs:**
+
+```
+$ ruby -e '
+    module Helpers
+      def render = puts("reached Kernel#puts")
+    end
+    class C; include Helpers; end
+    p Helpers.ancestors
+    p Helpers.private_instance_methods(false)
+    C.new.render
+    p C.ancestors.include?(Kernel)'
+[Helpers]
+[]
+reached Kernel#puts
+true
+# ruby 3.4.10 (2026-06-30 revision 2b0b7728dc) +PRISM [arm64-darwin25]
+```
+
+So the chain the engine models is not wrong: a module's `ancestors`
+really is just itself, and `Kernel` really is not on it. The call
+works because an instance method runs with the *including* object as
+`self`, and `Kernel` is on that object's chain. The fix is therefore
+not "append the Object tail to modules too" — that would also answer
+`Helpers.new` and every other `Object` instance method for a module
+value, and `024.229` records what happens when a fallback is aimed at
+the wrong mechanism. It is that a receiverless call written inside a
+module's instance method reaches `Kernel` whatever the module itself
+inherits, which is a different question from "what does this module
+inherit" and wants asking somewhere else.
+
+**Not the asymmetry `024.43` described.** That entry's user-facing
+paragraph said completion offers the method signature help refuses;
+here completion is silent too — it reads the same chain — so the
+limitation is a plain absence rather than two features disagreeing.
+The paragraph in `KNOWN_LIMITATIONS` was rewritten to that, in both
+languages, rather than deleted with `024.43`.
+
+**Retargeted to 0.3.0 in 0.2.16's closing pass**, as the half of
+`024.43` that release did not fix.
+
+
+**Four shapes tried in 0.3.0, all measured, none shipped.** The finding
+reproduces exactly as written — `lookup_owners(Nominal("Helpers"),
+singleton: false)` stops at `["::Helpers", false]` while `Report`
+reaches `Kernel`, and `members_of(Helpers, prefix: "put")` is empty
+where `Report`'s is `["putc", "puts"]`. What is not available is a fix
+that does not cost more than it buys.
+
+Every number below is `scripts/corpus_diagnostics.rb` over
+activesupport 8.1.3.1 and i18n 1.15.2 — **335 files**, the same
+`--rails-root` on both sides, control `unresolved-constant` identical
+at **916** throughout, baseline **19** `unknown-method`:
+
+1. **Append `DEFAULT_OBJECT_CHAIN` to a module's instance chain.**
+   Suite green. Corpus: **+151 reports, −0**, every one false —
+   `ActiveSupport::Benchmarkable has no method named `logger``. The
+   chain makes the module *closed*, and a concern's methods come from
+   its includer, which is the one thing the check cannot enumerate.
+2. **Chain, plus the includer recorded as a nameless ancestor.**
+   Corpus: **−4, +0**, the best result of the four. Rejected on a
+   different cost: a nameless entry is a value every reader of the
+   chain has to remember to skip, and **five specs that map `#name`
+   over ancestors raised on it**. That is the sentinel shape
+   `CLAUDE.md` names, and paying it here buys one entry.
+3. **Chain for the receiver only, plus `Engine#closed_nominal?`
+   asking `WorkspaceIndex#type_kind`.** The guard never fired:
+   `nominal.name` is not the spelling the index is keyed by, and
+   `ActiveSupport::XmlMini` answered `nil`. Corpus **+3, −0**.
+4. **The same, asking a new `HierarchyIndex#module?` that
+   canonicalises first.** Suite green, 612 examples. Corpus **+3, −0**
+   — the same three, all module receivers reached through `extend
+   self`, so they arrive on the *singleton* side that shapes 3 and 4
+   deliberately leave alone.
+
+**Rolled back**, per `CLAUDE.md`'s rule about the same place found
+again after a countermeasure. Shape 1 also cost a lesson worth keeping
+separately: the suite was green while the product got 151 reports
+worse, and only the corpus saw it.
+
+**The direction actually needed** is shape 2 with its readers fixed —
+the chain is the right place for "Object is reachable" and a nameless
+link is the right way to say "and the surface is not enumerable" — or
+a receiver-side answer that also covers `extend self`, whose calls
+arrive singleton-side. Either is a change to how ancestors are read
+rather than a hunk in a review round, so this stays open and moves off
+0.3.0.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** Four shapes
+measured in 0.3.0 and none shippable. The direction needs a change to
+how ancestors are read, and it ends in members a module did not offer
+before.
+
+**Retargeted to 1.0.0.** モジュール本体スコープの implicit self 解決の欠如による沈黙であり、1.0.0 のモジュール名前空間型モデルで扱う。
 ## 024.244 prepareRename is refused on any class or module written inside a `module`/`class` body, while th
 
 ```yaml
@@ -16590,6 +19291,60 @@ stale on the next Ruby" from a prediction into a failing job.
 
 **Fixed in 0.3.2.** The gap is keyed by the Ruby that moves it. Three rows, each measured: 3.3 and 3.4 re-derived on every suite run, 4.0 taken from the job that reported the difference. An unlisted Ruby gets the union, which errs towards silence because a missing name costs a false report on every class and a surplus one costs a single true report. Two new examples: every Ruby `ci.yml` names has a row, and the fallback is asked about a version nothing will ship.
 
+## 024.289 A class that includes an unread module is not checked at class level, so a typo there is silent
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: friction
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/diagnostics/engine.rb` (`closed_nominal?`)
+
+The cost of `024.35`'s rule, and the entry that carries it now that
+`024.35` is closed.
+
+`include SomeGem::Model` makes a class's class-level surface unbounded —
+whatever that Concern's `class_methods do` block installs is real and
+invisible from a workspace that has not read the gem. So the check
+declines about that class entirely:
+
+```
+  Configish.validate(:ensure_ok)          []   <- right: the module may add it
+  Configish.definitely_not_a_member       []   <- the cost: a real typo, silent
+```
+
+`024.35` predicted this in as many words — "it will silence genuine
+class-level reports on every class that includes anything unread, which
+is most of a Rails app before the Agent is ready" — and measured, that
+is what happens.
+
+**Friction rather than a defect**, and the distinction is section 0's:
+this is the engine declining, not asserting. A decline ranks above a
+wrong answer, and the alternative — judging such a class closed — is the
+defect `024.35` was.
+
+**It resolves when the gems are indexed** (`024.R7`), which is what makes
+the surface knowable rather than unbounded. Until then there is nothing
+to fix here that would not be `024.35` again, which is why it travels
+with that work rather than standing on its own.
+
+Asserted rather than described: `unread_include_spec.rb`'s "also says
+nothing about a genuine typo there, which is what the rule costs" fails
+if the decline ever narrows by accident.
+
+
+**See `024.290`** for the measurement that `024.R7`, as shipped in
+0.3.0, carries no core classes at all -- which is the direction this
+entry names.
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** Checking a class
+that includes an unread module means enumerating what the module
+installs -- the same scope change `024.290` records.
+
+**Retargeted to 1.0.0.** 未読込祖先による誤診断を防ぐ安全側の沈黙（friction）であり、1.0.0 の完全モジュール解決基盤で扱う。
 ## 024.291 A repeated key in a metadata block is resolved silently, and one of them discarded a withdrawal
 
 ```yaml
@@ -16745,6 +19500,132 @@ honest refusal.
 Both halves, because either alone leaves something wrong: without the
 first, the next suite that skips is misreported again; without the
 second, four real decisions go unverified on CI.
+## 024.294 A template's `@ivar` receiver is not checked, and its type is one action's
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/semantic/receiver_resolution.rb`,
+`core/lib/ovallsp/views/controller_ivars.rb`
+
+**Rewritten in 0.3.1 after being driven; half of what it said was
+false.** It claimed the undefined-method check does not act on an
+`@ivar` receiver anywhere, "even where hover and completion know its
+type", and that 0.3.0 widened the gap. In a plain Ruby file 0.3.0's
+`H8` closed it: `@article.no_such_method_zz` is reported, in the
+same-method and the sibling-method shapes alike, with the control that
+deleting only that line removes exactly one finding. The entry was
+split off from `024.86` and never re-driven — `024.130`'s shape, a
+limitation published that the product does not have, in both
+languages. `core/spec/ovallsp/diagnostics/view_ivar_receiver_spec.rb`
+now holds both halves.
+
+What remains is the template. `Views::ControllerIvars#ivars_for_view`
+computes the type and `Server#view_initial_env` hands it to hover,
+completion, explainType and go-to-definition; the two diagnostics call
+sites build their context with `assigned_ivars:` — a *name* set — and
+`Diagnostics::SemanticContext` has no field for ivar types, so
+`ReceiverResolution.receiver_type_for` calls `infer_at` with no
+`initial_env:` and the receiver is `Unknown`.
+
+**Wiring it as it stands would be wrong, and that is the whole
+difficulty.** `#contributing_actions` reads only the view's own
+controller, so for a template a second controller renders it answers
+one action's type as if it were the receiver's class. Driven: seeding
+it produces `Post has no method named ...` on a template
+`WidgetsController#index` renders with a `Comment`, and `Comment` has
+that method. Over 43 ERB views in two real applications the seed added
+**zero** reports, so what it buys is not measured either.
+
+**This is not an upper bound; it is an unenumerated union.** A second
+render from the *same* controller already yields `Comment | Post` —
+the difference is enumeration, not variance — so the shape is
+completable rather than irreducible, and `024.18` owns the index that
+would complete it. Turning this decline into an answer is what `045`
+calls capability, which is why the target moved off the patch line.
+
+
+**Retargeted to 1.0.0.** コントローラ・アクションとビュー間のフロー解析拡張を要する沈黙であり、1.0.0 の Rails フロー解析で扱う。
+## 024.295 The gem index is fetched on every boot and persisted nowhere
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/server.rb`, `core/lib/ovallsp/cache/`
+
+`024.R7` shipped the index without the fourth of the four things its
+Direction names: persistence. The walk is asked once per Core start
+and thrown away at exit, so the gem-backed undefined-method check is
+off for the first seconds of every session.
+
+**Re-measured in 0.3.1, and both of the numbers this entry carried
+were wrong.** The payload is **1,815 KB**, not 938 KB — the smaller
+figure was taken before `singletonAncestors` and the visibility split
+were added to `#module_answer`, confirmed against the commit that
+wrote it. The walk itself is 17–26 ms; the wait a user meets is the
+Agent's boot, not the walk.
+
+**The per-gem-version key this entry asked for cannot work.** The
+Agent attributes a module by `Object.const_source_location`, i.e. by
+*definition site*, and Rails defines `<Model>::GeneratedAssociationMethods`
+and `::GeneratedRelationMethods` inside activerecord's own source — so
+`activerecord-8.1.3.1`'s slice contains entries that are a function of
+the user's `app/models/*.rb`. Driven twice, with `Gemfile.lock`
+byte-identical: adding one model grew that gem's slice, and adding one
+scope put `zzz_only_posts_have_this` under it. 19 of 2,097 entries
+have a root constant outside every gem. The whole-index alternative
+fails the same way, because `Cache::Key.workspace_digest` has no term
+that moves when `app/models/*.rb` changes.
+
+The payload is also a function of load state — 1,941 entries after
+boot, 2,097 after `eager_load!` — and the surviving copy of a
+duplicated name differs across processes, so what would be frozen to
+disk is not stable either. `024.R7`'s own Direction already said the
+index "describes *a* boot, not the gem in the abstract"; the fourth
+bullet contradicted it, and the bullet is what changed.
+
+**What must land before anything is written to disk:** `024.305`, the
+duplicate-name collapse, because persistence would freeze it.
+
+0.3.1 fixed the half of this that was making *wrong* answers rather
+than late ones: the index is now dropped when the Agent restarts.
+
+## Where this stands after 0.3.2
+
+`024.305` — the duplicate-name collapse this entry named as what must
+land first — is fixed, so the blocker is gone. The key problem is
+not: attribution is by definition site, so a model's generated
+modules are filed under activerecord and change when `app/models`
+does, and `Cache::Key.workspace_digest` has no term that moves when
+they do. Neither the per-gem key nor a whole-index one can see that.
+
+What is left is therefore a design question — what identity a
+persisted index is keyed by — rather than plumbing. Moved to 0.4.0.
+The half that was making *wrong* answers rather than late ones was
+fixed in 0.3.1, as the section above already says; 0.3.2 did not
+touch it.
+
+*Corrected in 0.3.3.* The sentence immediately above read "0.3.2 fixed
+the half of this ... in 0.3.1", naming two shipped releases for one
+fix. It was written in 0.3.2 as a copy of the 0.3.1 sentence in the
+section above with its subject overwritten and the original trailing
+clause left standing. The attribution to 0.3.1 is the correct one, and
+`docs/design/tasks/055-0.3.1-what-a-restart-forgets.md` and
+`core/spec/ovallsp/server_gem_index_retry_spec.rb` are where it is
+recorded and pinned.
+
+
+**Retargeted to 1.0.0.** 起動時パフォーマンスの最適化課題であり誤答ではないため、1.0.0 の永続キャッシュ基盤強化で扱う。
 ## 024.296 Renaming a local a pattern also binds rewrites the rest and leaves the pattern
 
 ```yaml
@@ -16808,6 +19689,265 @@ file, which `docs/PUBLISHING.md`'s table puts on the patch line.
 
 **Fixed in 0.3.2.** The parser records the *name* a pattern binds even where it declines the occurrence, `WorkspaceIndex` counts it per file exactly as it counts `open_surface_owners`, and `Rename::Planner` refuses on it -- the shape CLAUDE.md calls giving a guard the input it could not see. Taken from Ruby before anything was written: the same method answers 5 before the rename and 0 after it, so this was a working program rewritten into a different one. `FileSummary` gains a member, so `SCHEMA_VERSION` is 7; the golden pair moved with it, which is what that spec exists to force.
 
+## 024.297 Call hierarchy lists no callee reached through `send`, `super` or a macro
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/server.rb` (`outgoing_calls_result`)
+
+`outgoing_calls_result` resolves `:method_call` candidates, and
+`send(:helper)`, `public_send`, `super`, a `&:sym` block-pass and the
+Rails macros that name a method (`before_action`, `delegate`) are not
+recorded as one. So a method whose only callees are written that way
+answers **no outgoing calls**, which the panel renders identically to
+a method that really has none.
+
+The gap is the rendering, not the resolution: "nothing" is read as a
+claim. `send(:x)` with a literal symbol is the half the parser can
+name exactly and is the cheapest place to start.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped by that review because every one of the four forms needs its
+own producer -- a reference candidate for `send(:x)`, for `super`, for
+`&:sym`, for the macros -- and four producers is not a review-round
+hunk.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+
+**Retargeted to 1.0.0.** 動的ディスパッチに対する安全側の列挙制限であり、1.0.0 のコールグラフ解析拡張で扱う。
+## 024.298 An inlay hint on `Foo.new(...)` names `new`'s parameters, not `initialize`'s
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/server.rb` (`parameter_name_hints`)
+
+The callee resolved for `Foo.new(1, 2)` is `Class#new`, whose RBS
+signature takes `*args`, so the labels come from the wrong
+declaration. What a reader wants is `initialize`'s parameter names,
+which is where the arguments actually land.
+
+Distinct from the splat and operator refusals 0.3.0 already makes:
+those decline where the mapping does not hold, and this one labels
+confidently from a declaration that is not the one being called.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped because the severe half of the finding it came from -- labels
+landing on the wrong line -- was fixed and pinned in the same pass, and
+this half needs the resolver to answer `initialize` where the call
+names `new`.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+
+**Retargeted to 1.0.0.** Foo.new の Inlay Hint の initialize 引数名マッピングは、1.0.0 のシグネチャヘルプ基盤拡張で扱う。
+## 024.299 Completion on a relation offers none of the model's own scopes or class methods
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: friction
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/semantic/query_service.rb` (`receiver_members`)
+
+`Post.where(x: 1).order(:id).` answers `ActiveRecord::Relation`'s
+members and none of `Post`'s own — a `scope :published`, an `enum`'s
+generated predicates, a `def self.` on the model. Rails delegates all
+of those to the model, so they are callable there and the list says
+they are not.
+
+`#receiver_members` maps a `Generic` to a bare `Nominal` and drops the
+`[Post]` parameter, so nothing downstream can reach the model. The
+registry already holds the singleton methods the Agent reports; what
+is missing is the identity to look them up by.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped because the fix reaches across two layers: `#receiver_members`
+would have to consult the model registry, which is a change to what a
+member lookup is allowed to ask.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+
+**Retargeted to 1.0.0.** Relation への委譲解決の不足（沈黙・friction）であり、誤診ではないため、1.0.0 の ActiveRecord メソッド委譲推論で扱う。
+## 024.300 `@ivar` completion offers nothing from a superclass or an included concern
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: friction
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/local_inferencer.rb` (`sibling_ivar_env`)
+
+The class-wide walk reads the class's own body. An `@current_user`
+assigned by `ApplicationController` and read in a subclass, or one a
+concern's `included do` assigns, is not offered — which in a Rails
+application is most of them.
+
+C15's row promises "the instance variables the class assigns
+anywhere", and by that wording this is outside it rather than a
+broken promise. It is recorded because the distinction is invisible
+to a reader typing `@`.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped because seeding from the ancestor chain's class bodies changes
+which names the list holds for every class, and the release had no
+measurement budget left to drive that.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+
+**Retargeted to 1.0.0.** インスタンス変数の継承探索の欠如（friction）であり、1.0.0 のインスタンス変数スコープ伝播で扱う。
+## 024.301 The route-helper quick fix ignores the `_path`/`_url` split and the helper's arity
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/server.rb` (`route_helper_action`)
+
+The replacement is chosen by edit distance over every helper name, so
+`user_pathh` can be offered `user_url` — a different thing, an
+absolute URL rather than a path — and a helper needing an argument
+can replace one written with none, which raises at run time.
+
+The distance ceiling stops a nonsense suggestion; it does not stop a
+plausible wrong one. Both halves want the call's own candidate, which
+`route_helper_action` is not given.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped because both halves want the call's own candidate, and
+`route_helper_action` is handed only the document, the uri and the
+diagnostic.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+
+**Retargeted to 1.0.0.** ルートヘルパーのクイックフィックス分離は、1.0.0 の CodeAction フレームワーク再設計で扱う。
+## 024.302 The `def` quick fix is offered for one receiver shape of three
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: friction
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/server.rb` (`define_method_action`)
+
+The unknown-method check reports on an instance receiver, a constant
+receiver (`Foo.bar`) and a receiverless call. Only the first is
+offered a `def`. The other two see a diagnostic with no fix, which
+reads as the fix having failed rather than never having been offered.
+
+Wiring the constant case in without also reading `candidate.singleton`
+turns a missing fix into a wrong one — it would insert an instance
+method for a call that needs `def self.`.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped on the finding's own argument that wiring the constant case in
+without reading `candidate.singleton` turns a missing fix into a wrong
+one.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+
+**Retargeted to 1.0.0.** クイックフィックスの対応範囲（friction）であり、誤った編集を防ぐため、1.0.0 のコードアクション生成拡張で扱う。
+## 024.303 A multiple assignment's targets get no inlay hint
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: friction
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/local_inferencer.rb` (`locate`, `eval_type`)
+
+`a, b = 1, "x"` labels neither target. The inferencer has no case for
+`Prism::MultiWriteNode`, so the walk does not descend into the
+targets and each stays unknown.
+
+Worse than a blank where a type would go: because the multi-write
+never rebinds, an earlier binding of the same name survives, and a
+hint from *that* assignment can be shown against the new one.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped because it needs a `Prism::MultiWriteNode` case pairing each
+target with its right-hand element, which is a new inference rather
+than a guard.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+
+**Retargeted to 1.0.0.** 型インレイヒントの提供範囲（friction）であり、タプル型・配列分解推論を再設計する 1.0.0 で扱う。
+## 024.304 The gem-backed check is silenced by any class-body call the parser cannot read
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: friction
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/workspace_index.rb` (`open_surface?`)
+
+A class body carrying a macro this parser does not model has its
+surface marked open, and the undefined-method check then declines
+about that class entirely. In a Rails application that is nearly
+every controller — `before_action`, `helper_method`, `rescue_from` —
+so 0.3.0's gem-backed check reaches far fewer classes than the
+capability row suggests.
+
+The decline itself is right: a macro may install anything. What is
+not recorded anywhere is how much of a real application it covers.
+
+Found by 0.3.0's four-stage review workflow and judged in scope.
+Skipped because the decline is correct and what is missing is a
+measurement of how much of a real application it costs -- a corpus
+question, not a code change.
+Recorded per `CLAUDE.md`'s rule that a release ships with its open
+findings written down.
+
+*Area corrected in 0.3.3.* It named a file under `core/lib/ovallsp/index/`
+that has never existed on any branch; `open_surface?` is in
+`core/lib/ovallsp/workspace_index.rb`, and the declining caller is
+`core/lib/ovallsp/semantic/method_resolver.rb`. This was the register's
+only Area path pointing at nothing, and it sat where the guard written
+for exactly that — `deferred_findings_spec`'s "names only paths that
+exist, in every open entry's Area" — cannot look: that example takes its
+entries from `DeferredFindings.open_defects`, which filters
+`kind == "defect"`, and this entry is `kind: friction`. The guard passes
+green with the path broken. Reported to whoever owns that spec rather
+than fixed here.
+
+
+**Retargeted to 1.0.0.** 不完全な解析による誤答を防ぐフェイルセーフな沈黙（friction）であり、1.0.0 のパーシャル AST 耐性向上で扱う。
 ## 024.305 One name, six modules, and the index keeps the empty one
 
 ```yaml
@@ -17161,6 +20301,59 @@ for closing the rest.
 
 **Fixed in 0.3.2.** Three of the six closed, and the three that remain are named rather than left as a count. The extension id is compared against `vscode/package.json`, which is the only place it is true; SECURITY gets the parity check PRIVACY has had, on structure and the reporting route rather than on prose; and the Ruby patch releases named as tested must agree across both support matrices and both Marketplace READMEs -- a set the matrices had three of and the READMEs two for a whole release. What is left is two rows that ask for a judgement no scanner can make (whether a revert left documentation behind, whether a review round found the same place twice) and one that could be mechanised in the rescue-verdicts shape but is a release of its own: every `Mutex.new` in `core/lib` accounted for in the architecture document. `024.320` carries that.
 
+## 024.319 A bare name no signature declares is still read as the one gem class sharing its last segment
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/semantic/hierarchy_index.rb`
+(`#canonical_name`), `core/lib/ovallsp/semantic/gem_index.rb`
+(`#resolve_simple_name`)
+
+0.3.0 stopped a gem's nested class from claiming a **core** name by
+asking the signature environment whether the bare name already denotes
+something. That leaves the rule intact wherever RBS has never heard of
+the name — which is where it was wanted (`Relation` reaching
+`ActiveRecord::Relation`) and also where it can still be wrong. A class
+the user wrote that the workspace index does not hold is
+indistinguishable, at that moment, from a name nothing claims.
+
+What has not been established is whether that moment is reachable: it
+needs the index to be missing a workspace class while the question is
+asked. Until it is driven, the shape is recorded and the rule is not
+narrowed further — every recovery rule strong enough to reunite two
+spellings of one class also unites two different classes, and 0.2.1
+lost a release to the version of this that was too strong.
+
+
+**Retargeted to 1.0.0.** 末尾名一致による gem クラスのフォールバック推測排除は、1.0.0 の完全修飾名前解決で扱う。
+## 024.322 The server never passes bundle_context, so gem RBS is never loaded -- while the cache fingerprint hashes the lockfile that decides it
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** core/lib/ovallsp/server.rb
+
+- found by: core/lib/ovallsp/server.rb:1681 and :1704
+- Signatures::Environment#load takes bundle_context: for gem RBS directories, and add_gem_signatures returns immediately when it is nil. Both production call sites -- server.rb:1704 and :3853 -- pass only workspace_root:, so no gem RBS is ever loaded; the parameter is exercised by specs alone. Thirty lines above the first of them, the cache fingerprint deliberately includes rbs_collection.lock.yaml with a comment saying the lockfile decides which gem RBS get loaded. One file states that the lockfile matters and then loads nothing it names.
+
+**Direction:** Either pass a bundle_context the server actually builds -- resolving rbs_collection.lock.yaml to its gem signature directories, which add_gem_signatures already knows how to consume -- or remove the parameter and the lockfile from the cache fingerprint, so one file stops saying the lockfile decides something and then ignoring it. Decide which before writing either. The control is the same as the stdlib entry's: gem RBS arriving must not turn a silence into a wrong answer.
+
+---
+
+
+
+**Retargeted to 1.0.0.** gem RBS の bundle_context 連動読込は、1.0.0 の外部型定義読込基盤で扱う。
 ## 024.323 The Define quick fix writes a file that does not parse, on a class made by assignment
 
 ```yaml

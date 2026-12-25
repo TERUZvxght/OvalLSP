@@ -39,7 +39,7 @@ RSpec.describe Ovallsp::Semantic::MethodAnalyzer do
   # local it was assigned to answered an empty popup. Nothing failed when
   # the cases were added, which is the other half of this example's job.
   {
-    "a range" => ["1..5", "Range"],
+    "a range" => ["1..5", "Range[Integer]"],
     "a regular expression" => ["/abc/", "Regexp"],
     "a lambda" => ["->(n) { n }", "Proc"]
   }.each do |description, (source, expected)|
@@ -230,7 +230,7 @@ RSpec.describe Ovallsp::Semantic::MethodAnalyzer do
   end
 
   it "types `::Widget.find(1)` the same as `Widget.find(1)`" do
-    index_source("class Factory\n  def fetch\n    ::Widget.find(1)\n  end\nend\n")
+    index_source("class Widget < ApplicationRecord\nend\nclass Factory\n  def fetch\n    ::Widget.find(1)\n  end\nend\n")
 
     summary = analyzer.summarize(symbol_id: method_symbol("::Factory", "fetch"))
 
@@ -238,7 +238,7 @@ RSpec.describe Ovallsp::Semantic::MethodAnalyzer do
   end
 
   it "types `::Widget.find_by(...)` the same as `Widget.find_by(...)`" do
-    index_source("class Factory\n  def lookup\n    ::Widget.find_by(id: 1)\n  end\nend\n")
+    index_source("class Widget < ApplicationRecord\nend\nclass Factory\n  def lookup\n    ::Widget.find_by(id: 1)\n  end\nend\n")
 
     summary = analyzer.summarize(symbol_id: method_symbol("::Factory", "lookup"))
 

@@ -56,6 +56,8 @@ module Ovallsp
 
         context = view_action_context(uri)
         return nil unless context
+        # What another controller assigns before it draws the same view.
+        return nil if block_given? && yield(context[:view_key], context[:controller_uri])
         # An `instance_variable_set` anywhere in the chain assigns names
         # this cannot enumerate, so the set stops being a complete answer
         # and there is nothing safe to report against.
@@ -63,7 +65,8 @@ module Ovallsp
         return nil if controller_sets_ivars_dynamically?(documents)
         return nil unless whole_chain_was_read?(context[:owner], documents)
         return nil unless declared_once_each?(documents)
-        return nil unless ivar_sources_fully_enumerable?(context[:owner], documents)
+        mixed_in = mixed_in_ivar_names(context[:owner])
+        return nil unless mixed_in
         return nil unless class_body_is_accounted_for?(documents)
         # A view that renders a partial receives whatever the partial
         # assigns, and this walk reads the view's own text only. Resolving
@@ -95,11 +98,20 @@ module Ovallsp
         # one, and a name the controller never writes at all -- the typo
         # this check exists for -- is still caught.
         (ivars_for_view(uri).keys.map(&:to_s) +
-         documents.flat_map { |_, document| @local_inferencer.assigned_ivar_names(document) } +
+         documents.flat_map { |_, document| @local_inferencer.assigned_ivar_names(document) } + mixed_in +
          helper_assigned_ivar_names).uniq
       rescue StandardError => e
         @logger.error("failed to compute assigned ivars for #{uri}: #{e.class}: #{e.message}")
         nil
+      end
+
+      # The controllers a view gets its variables from, and what is in
+      # their files.
+      def assigning_classes(view_uri)
+        context = view_action_context(view_uri) or return [[], []]
+
+        documents = controller_ancestor_documents(context[:owner])
+        [documents.map(&:first), documents.filter_map { |_, document| @file_summaries[document.uri] }]
       end
 
       DYNAMIC_IVAR_ASSIGNMENT = /\binstance_variable_set\b/
@@ -135,34 +147,28 @@ module Ovallsp
       # have been read, and this is where the two are compared, because
       # nowhere else has both.
       def whole_chain_was_read?(owner_name, documents)
-        # The *immediate* superclass, whatever its `kind`. One the index has
-        # not seen declared arrives with `kind: nil`, which is the case that
-        # matters: `controller_ancestor_documents` filters on
-        # `kind == :class` and so never even tries to read it.
-        #
-        # Only the immediate one, because the chain does not end in the
-        # workspace -- every Rails controller reaches `ActionController::Base`
-        # and beyond, which no document will ever be produced for, so
-        # demanding the whole chain switches the check off for every real
-        # controller. A framework base does not assign the instance
-        # variables a view reads; the class the user wrote `< X` against
-        # does, and that is the one worth insisting on.
-        # The view's own controller's immediate superclass, and only that
-        # one. Applying the same rule to every class that was read is the
-        # correct depth -- `UsersController < BaseController <
-        # ApplicationController` with the top unread is the same failure one
-        # level up, and it is not caught here -- but it cannot be told from
-        # the ordinary case: the last class the workspace declares inherits
-        # from a gem, which no document will ever exist for, so demanding it
-        # silences every real controller. Separating "a workspace class not
-        # read yet" from "a base class in a gem" is what 024.R7's index
-        # provides, and 024.18 records this as waiting on it.
-        parent = @hierarchy_index.ancestors(owner_name).find { |entry| entry.origin == :superclass }
-        return true unless parent
-
         read = documents.map { |name, _| Index::SymbolId.qualify_owner(name) }
-        read.include?(Index::SymbolId.qualify_owner(parent.name))
+        own_ancestors(owner_name).select { |entry| entry.origin == :superclass }
+                                 .all? { |entry| read.include?(Index::SymbolId.qualify_owner(entry.name)) }
       end
+
+      # The chain down to where the workspace ends: a framework's base class
+      # does not assign the variables a view reads.
+      def own_ancestors(owner_name)
+        @hierarchy_index.ancestors(owner_name).take_while { |entry| !entry.identified? || !framework_class?(entry) }
+      end
+
+      def framework_class?(entry)
+        return true if entry.synthesised? || FRAMEWORK_BASES.include?(Index::SymbolId.bare_name(entry.name))
+        return false unless entry.kind == :class
+
+        uris = @workspace_index.class_declaration_uris(entry.name)
+        uris.any? && uris.all? { |uri| @workspace_index.library?(uri) }
+      end
+
+      # Where a controller's chain leaves the workspace, before the gem that
+      # has them is read and where it is not installed.
+      FRAMEWORK_BASES = %w[ActionController::Base ActionController::API ActionController::Metal ActionMailer::Base].freeze
 
       # Rails mixes every module under `app/helpers` into the view context
       # (`include_all_helpers` is on by default), so an ivar a helper
@@ -239,8 +245,15 @@ module Ovallsp
       # point this narrows to the calls still unaccounted for -- which
       # *widens* the check rather than changing an answer it gives today.
       MODELLED_CLASS_BODY_CALLS = %w[
-        private protected public
-        before_action skip_before_action
+        private protected public private_constant include extend prepend
+        attr_reader attr_writer attr_accessor delegate alias_method
+        before_action after_action around_action skip_before_action skip_after_action skip_around_action
+        prepend_before_action prepend_after_action prepend_around_action
+        append_before_action append_after_action append_around_action
+        rescue_from layout helper helper_method protect_from_forgery skip_forgery_protection
+        allow_browser rate_limit stale_when_importmap_changes wrap_parameters etag add_flash_types
+        http_basic_authenticate_with default_url_options content_security_policy permissions_policy
+        default
       ].freeze
 
       # Any `render` in the template's own Ruby regions. Deliberately not
@@ -257,20 +270,28 @@ module Ovallsp
 
       def class_body_is_accounted_for?(documents)
         documents.all? do |ancestor_name, document|
-          (@local_inferencer.class_body_call_names(document, owner_name: Index::SymbolId.qualify_owner(ancestor_name)) -
-            MODELLED_CLASS_BODY_CALLS).empty?
+          owner = Index::SymbolId.qualify_owner(ancestor_name)
+          (@local_inferencer.class_body_call_names(document, owner_name: owner) - MODELLED_CLASS_BODY_CALLS).empty? &&
+            @local_inferencer.callback_names(document, owner_name: owner).all? { |name| known_callback?(name) }
         end
       end
 
-      def ivar_sources_fully_enumerable?(owner_name, documents)
-        # `:default` entries are Object/Kernel/BasicObject, which every
-        # class has and none of which assigns a controller's ivars. What
-        # matters is a module the workspace mixes in, whose methods
-        # `controller_ancestor_documents` does not walk.
-        mixed_in = @hierarchy_index.ancestors(owner_name).any? do |entry|
-          %i[include extend prepend].include?(entry.origin)
+      # A callback written where nothing here has looked may assign anything.
+      def known_callback?(name) = @workspace_index.method_owners(name, kind: :instance_method).any?
+
+      # What the modules a controller includes assign, wherever they are
+      # written. nil when one of them cannot be read.
+      def mixed_in_ivar_names(owner_name)
+        modules = own_ancestors(owner_name).select { |entry| %i[include extend prepend].include?(entry.origin) }
+        return nil unless modules.all?(&:identified?)
+
+        modules.map(&:name).uniq.reduce([]) do |names, name|
+          uris = @workspace_index.class_declaration_uris(name)
+          documents = uris.map { |uri| @document_store.fetch(uri: uri) || load_document_from_disk(uri) }
+          return nil if documents.empty? || documents.any?(&:nil?) || controller_sets_ivars_dynamically?(documents.map { |d| [name, d] })
+
+          names + documents.flat_map { |document| @local_inferencer.assigned_ivar_names(document) }
         end
-        !mixed_in
       end
 
       # No caching here by design: recomputed fresh from the controller's
@@ -296,6 +317,17 @@ module Ovallsp
           )
         end
         merge_alternative_ivar_environments(environments)
+      end
+
+      # The same, empty where the block -- asked with the view's key and its
+      # controller's uri -- says the view is drawn from elsewhere too, or
+      # where something assigns a name nobody can read.
+      def sole_ivars_for_view(view_uri)
+        context = view_action_context(view_uri)
+        return {} if context.nil? || controller_sets_ivars_dynamically?(controller_ancestor_documents(context[:owner])) ||
+                     yield(context[:view_key], context[:controller_uri])
+
+        ivars_for_view(view_uri).reject { |_, type| Types.uncertain?(type) }
       end
 
       # Rails inherits callback declarations. Build the effective callback
@@ -336,7 +368,7 @@ module Ovallsp
       end
 
       def controller_ancestor_documents(owner_name)
-        ancestors = @hierarchy_index.ancestors(owner_name).select do |entry|
+        ancestors = own_ancestors(owner_name).select do |entry|
           entry.kind == :class && %i[self superclass].include?(entry.origin)
         end
         names = ([owner_name] + ancestors.map(&:name)).uniq

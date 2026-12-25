@@ -13,19 +13,20 @@ module Ovallsp
     Overload = Data.define(
       :required_positionals, :optional_positionals, :trailing_positionals, :rest_positional,
       :required_keywords, :optional_keywords, :rest_keyword,
-      :block_required, :block_type, :return_type, :type_parameters, :declared_return
+      :block_required, :block_type, :return_type, :type_parameters, :declared_return, :written_parameters, :written_block
     ) do
       def initialize(required_positionals: [], optional_positionals: [], trailing_positionals: [],
                       rest_positional: nil,
                       required_keywords: {}, optional_keywords: {}, rest_keyword: nil,
                       block_required: false, block_type: nil, return_type: Types::UNKNOWN,
-                      type_parameters: [], declared_return: nil)
+                      type_parameters: [], declared_return: nil, written_parameters: nil, written_block: nil)
         super(required_positionals: required_positionals, optional_positionals: optional_positionals,
               trailing_positionals: trailing_positionals,
               rest_positional: rest_positional, required_keywords: required_keywords,
               optional_keywords: optional_keywords, rest_keyword: rest_keyword,
               block_required: block_required, block_type: block_type, return_type: return_type,
-              type_parameters: type_parameters, declared_return: declared_return)
+              type_parameters: type_parameters, declared_return: declared_return,
+              written_parameters: written_parameters, written_block: written_block)
       end
 
       # What the model prints where it has nothing to say. Named rather
@@ -72,8 +73,11 @@ module Ovallsp
         # name. `::Enumerator[Elem, self]` is what the source says and
         # `Enumerator[Elem, self]` is what every other reader here would
         # print, so the root prefix goes and nothing else does.
-        declared_return.gsub("::", "")
+        Overload.unrooted(declared_return)
       end
+
+      # `::Enumerator::Lazy` as `Enumerator::Lazy`.
+      def self.unrooted(written) = written.gsub(/(?<!\w)::/, "")
     end
 
     # A signature-sourced method — the required interface's shape

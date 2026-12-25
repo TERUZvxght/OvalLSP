@@ -280,7 +280,7 @@ RSpec.describe Ovallsp::Semantic::QueryService do
         # the converted type, and `TypeConverter` maps `void` to
         # `Types::UNKNOWN` because nothing downstream can act on it.
         # Right for the model, wrong for prose -- `024.42`.
-        expect(signatures_result.first[:label]).to eq("span(String, ?Integer, Symbol) -> void")
+        expect(signatures_result.first[:label]).to eq("span(String first, ?Integer middle, Symbol last) -> void")
       end
     end
 
@@ -353,19 +353,10 @@ RSpec.describe Ovallsp::Semantic::QueryService do
   end
 
 
-    # 0.2.1 populated `parameters` for RBS signatures, which made these
-    # labels the thing `activeParameter` points into rather than only
-    # something to read. Two of the four things wrong with them are fixed
-    # here: the block a caller is actually writing was dropped entirely,
-    # so `each` read as taking nothing, and two overloads spelling the
-    # same part list printed twice. The other two -- `-> self`/`-> void`
-    # rendering as `Unknown`, and a method type variable leaking as
-    # `Array[U]` -- are the *type model* rather than the label, and are
-    # recorded as 024.42 rather than changed days before a release.
     it "names the block a method takes, which is what the caller is writing" do
       labels = service.signatures_of(nominal("Array"), "each").map { |signature| signature[:label] }
 
-      expect(labels.any? { |label| label.include?("{ |Elem| ... }") }).to be(true), labels.inspect
+      expect(labels.any? { |label| label.match?(/\{ \|E(lem)?( \w+)?\| \.\.\. \}/) }).to be(true), labels.inspect
     end
 
     it "does not print the same overload twice" do

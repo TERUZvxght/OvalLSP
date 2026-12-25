@@ -240,7 +240,7 @@ RSpec.describe Ovallsp::Server do
     build_server(input).run
 
     result = sent_messages.first[:result]
-    expect(result).to eq([{ uri: "file:///user.rb", range: { start: { line: 0, character: 0 }, end: { line: 1, character: 3 } } }])
+    expect(result).to eq([{ uri: "file:///user.rb", range: { start: { line: 0, character: 6 }, end: { line: 0, character: 10 } } }])
   end
 
   # The receiverless path answers "where does a call with no receiver

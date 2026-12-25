@@ -1,6 +1,7 @@
 # Ruby
 core/.bundle/
 core/vendor/bundle/
+core/gemfiles/*.lock
 *.gem
 
 # Node / VS Code extension

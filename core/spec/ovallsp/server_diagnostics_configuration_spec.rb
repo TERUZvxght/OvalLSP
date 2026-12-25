@@ -23,7 +23,11 @@ RSpec.describe "Ovallsp::Server diagnostics configuration" do
   # one's answer. Waiting on the notification rather than on a duration is
   # also what keeps these examples off the clock -- nothing here sleeps,
   # and no elapsed time is asserted.
-  def start_server(init_options, root_uri: "file:///workspace")
+  # A directory of its own: without one that exists the server keeps the
+  # directory it was started in, and publishes this project's files too.
+  def empty_root = Ovallsp::UriUtil.from_path(example_tmpdir("ovallsp-empty"))
+
+  def start_server(init_options, root_uri: empty_root)
     @in_read, @in_write = ::IO.pipe
     @out_read, @out_write = ::IO.pipe
     server = Ovallsp::Server.new(input: @in_read, output: @out_write, logger: logger)
@@ -93,7 +97,7 @@ RSpec.describe "Ovallsp::Server diagnostics configuration" do
     @published
   end
 
-  def with_server(init_options = {}, root_uri: "file:///workspace")
+  def with_server(init_options = {}, root_uri: empty_root)
     start_server(init_options, root_uri: root_uri)
     yield
     finish_server
@@ -179,13 +183,13 @@ RSpec.describe "Ovallsp::Server diagnostics configuration" do
     expect(codes).not_to include("unknown-method")
   end
 
-  it "rejects escalation from warning to error" do
+  it "raises a warning to an error where asked to" do
     init_opts = { diagnosticSeverities: { "unknown-method" => "error" } }
     published = run_server_with_options(init_opts, source_with_unknown_method)
     diagnostics = published.last.fetch(:params).fetch(:diagnostics)
     diag = diagnostics.find { |d| d[:code] == "unknown-method" }
     expect(diag).not_to be_nil
-    expect(diag[:severity]).to eq(2)
+    expect(diag[:severity]).to eq(1)
   end
 
   it "maps severity to hint (4) when configured" do

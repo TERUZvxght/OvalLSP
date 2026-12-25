@@ -1,0 +1,11 @@
+# frozen_string_literal: true
+
+# The oldest gems the server runs on, which a Ruby 3.4 comes with. The
+# versions are `VendorCompatibility::MINIMUM`.
+source "https://rubygems.org"
+
+gem "prism", "1.2.0"
+gem "rbs", "3.8.0"
+
+gem "benchmark"
+gem "rspec", "~> 3.13"

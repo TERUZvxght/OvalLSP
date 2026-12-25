@@ -30,6 +30,10 @@ module ExampleTmpdir
     dir
   end
 
+  # The same for a whole group: called from `before(:all)`, and given back
+  # by `remove_entry` in the group's own `after(:all)`.
+  def group_tmpdir(prefix) = File.realpath(Dir.mktmpdir(prefix))
+
   # Total, for the same reason every cleanup path in lib/ is: this runs
   # from an `after` hook, and one undeletable directory must not stop the
   # rest of the example's directories being reclaimed, nor turn a passing

@@ -48,7 +48,7 @@
   from: "        return false if synthesised_link?(entry)\n"
   to: ""
   spec: spec/ovallsp/diagnostics/unreadable_macro_spec.rb
-  example: "declines about the owner whose own body was unreadable, and only that owner"
+  example: "still reports when a module mixed into Object is the one that cannot be read"
 
 - why: "024.116's side remap -- asking a `:class_object` or `:extend` link about its singleton side, which misses a workspace `class Object; def method_missing`."
   file: core/lib/ovallsp/semantic/method_resolver.rb
@@ -58,16 +58,16 @@
   example: "says nothing about a class-level call when a workspace Object declares method_missing"
 
 - why: "024.112's guard -- disabling the ancestor step inside `def self.x` as well as inside `class << self`, which inverts both directions there."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "return nil if @in_singleton_class"
-  to: "return nil if @self_type_stack.last.is_a?(Types::Generic)"
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "lexical_only: @frame.singleton_body)\n        value"
+  to: "lexical_only: Types.class_object?(@frame.self_type))\n        value"
   spec: spec/ovallsp/diagnostics/nested_bare_name_spec.rb
   example: "looks through the superclass's namespace from inside def self.x"
 
 - why: "024.115's marker -- matching the concern marker on the name as written rather than as resolved, which misses Rails' own bare `extend Concern`."
   file: core/lib/ovallsp/semantic/hierarchy_index.rb
-  from: "Index::SymbolId.bare_name(canonical_name(target).to_s)"
-  to: "Index::SymbolId.bare_name(target.to_s)"
+  from: "        canonical_name(@workspace_index.nested_type_name(fact.target, nesting: fact.nesting) || fact.target)\n"
+  to: "        fact.target\n"
   spec: spec/ovallsp/parser_concern_class_methods_spec.rb
   example: "recognises the marker written bare from inside ActiveSupport"
 
@@ -136,7 +136,7 @@
 
 - why: "024.31's owner -- a Struct.new / Class.new block attributing its declarations to the lexically enclosing class, which does not have them."
   file: core/lib/ovallsp/parser_service.rb
-  from: "          if creates_a_class?\n            @cref.in_eval_block(nil)\n"
+  from: "          if creates_a_class?\n            @cref.in_eval_block(name_being_assigned)\n"
   to: "          if false\n            nil\n"
   spec: spec/ovallsp/diagnostics/class_creating_block_spec.rb
   example: "puts a Struct.new block's members on the Struct and nothing on the enclosing class"
@@ -244,11 +244,11 @@
   spec: spec/ovallsp/index/top_level_def_owner_spec.rb
   example: "finds the call from the definition"
 - why: "024.230's decline on an Object receiver -- Object's surface is whatever the process has loaded, and judging it closed produced 25 false reports over the Rails corpus, every one of them a real Ruby method the signature set does not declare."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "        return false if OPEN_BY_CONSTRUCTION.include?(Index::SymbolId.bare_name(nominal.name.to_s))\n"
+  file: core/lib/ovallsp/diagnostics/call_checker.rb
+  from: "Interpreter.method?(bare(nominal.name), name, singleton: singleton) || "
   to: ""
   spec: spec/ovallsp/diagnostics/object_receiver_decline_spec.rb
-  example: "says nothing about a name Ruby gives every object that the signatures omit"
+  example: "says nothing about a method Ruby has that the signatures omit"
 - why: "024.41's requirement that the dot ends its line -- without it a caret just after the dot of an ordinary `a.b` suppresses that call's report, so a complete expression stops being checked while the caret rests in it."
   file: core/lib/ovallsp/diagnostics/mid_edit_call.rb
   from: "        return nil unless newline && rest[0...newline].strip.empty?"
@@ -262,9 +262,9 @@
   spec: spec/ovallsp/diagnostics/mid_edit_call_spec.rb
   example: "still reports when the caret ends a line but not at a dot"
 - why: "024.257's compact-path head lookup -- without it the whole written path is glued onto the enclosing frame, so `module App; class Other::Runner` where no `App::Other` exists names nothing and a bare constant falls through to the top level: the call that runs is reported and the call that raises is silent."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "      resolved = qualify_constant(head).to_s.delete_prefix(\"::\")\n      \"#{resolved}::#{rest}\""
-  to: "      parent ? \"#{parent}::#{written}\" : written"
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "        \"#{@classes.resolve(head, nesting: @frame.nesting).name}::#{rest}\"\n"
+  to: "        qualify(written)\n"
   spec: spec/ovallsp/diagnostics/nested_bare_name_spec.rb
   example: "says nothing about the call the resolved head makes correct"
 - why: "024.277's binding-frame owner -- without it a local takes the cref owner at the point of use, so the same variable read inside a `module_eval` block and outside it gets two identities and rename rewrites only one side."
@@ -281,8 +281,8 @@
   example: "rewrites a local used as a `def` receiver, so the file still parses"
 - why: "024.271's skip of the already-visited receiver -- without it the receiver is walked twice and recorded twice. Since 024.277 gave the binding frame the owner the duplicate is no longer a second *identity*, but it is still two identical edits in one WorkspaceEdit and one occurrence counted twice by Find References."
   file: core/lib/ovallsp/parser_service.rb
-  from: "          node.each_child_node { |child| child.accept(self) unless child.equal?(owner_receiver) }"
-  to: "          node.each_child_node { |child| child.accept(self) }"
+  from: "          node.compact_child_nodes.each { |child| child.accept(self) unless child.equal?(owner_receiver) }"
+  to: "          node.compact_child_nodes.each { |child| child.accept(self) }"
   spec: spec/ovallsp/parser_scope_frames_spec.rb
   example: "records the receiver exactly once, rather than skipping or duplicating it"
 - why: "the shipped-target guard reading every open entry -- 024.173, without which an open friction or roadmap entry naming a released version passes silently, which is the state 024.124 built this guard to make unreachable."
@@ -349,43 +349,43 @@
 # blind spot; these are the internal decisions pinned separately.
 
 - why: "024.85's singleton-class context -- reading the enclosing frame's type instead of the flag, which cannot tell a class body from a `class << self` body once both hold a class object."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "      when nil then @in_singleton_class ? enclosing_class_object : enclosing_instance\n"
-  to: "      when nil then enclosing_instance\n"
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "            @frame.singleton_body ? [@frame.self_type, true] : [instance_of_self, false]\n"
+  to: "            [instance_of_self, false]\n"
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "is the class object inside a `def` written in `class << self`"
 
 - why: "024.85's `class << obj` guard -- treating any singleton class as the enclosing class object, which names a class the code never reaches."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "node.expression.is_a?(Prism::SelfNode) ? enclosing_class_object : nil"
-  to: "enclosing_class_object"
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "class_object_of(@frame.self_type) if on_self"
+  to: "class_object_of(@frame.self_type)"
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "declines inside a singleton class opened on something other than `self`"
 
 - why: "024.85's `def Const.x` receiver -- read off the constant rather than from the lexical enclosure, which a top-level `def Const.x` does not have."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "      when Prism::ConstantReadNode, Prism::ConstantPathNode then eval_constant(node.receiver)\n"
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "          when Prism::ConstantReadNode, Prism::ConstantPathNode then [declared_constant(constant_name(node.receiver).to_s), true]\n"
   to: ""
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "is the named constant's class object inside a `def Const.x` body"
 
 - why: "024.85's class-body self -- pushing the instance type, which is what made `self.` in a class body offer the instance surface Ruby does not have there."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "        Types.class_object(\n          Types::Nominal.new(name: Semantic::ReceiverResolution.canonical_receiver_name(node.constant_path.full_name))\n        )\n"
-  to: "        Types::Nominal.new(name: Semantic::ReceiverResolution.canonical_receiver_name(node.constant_path.full_name))\n"
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "self_type = Types.class_object(Types::Nominal.new(name: name, rooted: true))\n        @recorder"
+  to: "self_type = Types::Nominal.new(name: name, rooted: true)\n        @recorder"
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "is the class object in a class body"
 
 - why: "024.85's refusal to answer `#class` on a class object -- `Types` cannot tell a class from a module, and Ruby answers `Class` for one and `Module` for the other."
-  file: core/lib/ovallsp/types.rb
-  from: "          nil\n        else"
-  to: "          class_object(Nominal.new(name: \"Class\"))\n        else"
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "described && @classes.descends?(described.name, \"BasicObject\") ? Types.core(\"Class\") : Types::UNKNOWN"
+  to: "Types.core(\"Class\")"
   spec: spec/ovallsp/self_receiver_spec.rb
-  example: "declines for `#class` on a class object, where it cannot tell a class from a module"
+  example: "answers `Class` for `#class` on a class, and nothing where it might be a module"
 
 - why: "024.85's shared `#class` table -- the second evaluator falling back to RBS's `Class`, which is the drift `LiteralTypes` exists to stop."
-  file: core/lib/ovallsp/semantic/method_analyzer.rb
-  from: "        if receiver_type && (answer = Types.class_of(receiver_type))\n          return literal(answer)\n        end\n\n"
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "        return class_of(receiver) if asks_class?(call)\n\n"
   to: ""
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "summarises a method returning `self.class` as the class object"
@@ -395,16 +395,16 @@
 # defect in its own right whether or not the decision is right.
 
 - why: "024.85's `def obj.x` decline -- handing back the enclosing class for a receiver this engine cannot name, which is the assertion 024.46 measured 55 false reports of."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "      when Prism::ConstantReadNode, Prism::ConstantPathNode then eval_constant(node.receiver)\n      end\n"
-  to: "      when Prism::ConstantReadNode, Prism::ConstantPathNode then eval_constant(node.receiver)\n      else @self_type_stack.last\n      end\n"
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "          else [Types::UNKNOWN, true]\n"
+  to: "          else [instance_of_self, true]\n"
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "declines inside a `def` written on a local variable"
 
 - why: "024.85's missing-enclosure decline -- a top-level `def self.x` wrapping nothing into `ClassOf[]`, a class object over no class."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "      return nil if enclosing.nil?\n\n"
-  to: ""
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "type.nil? || Types.class_object?(type) ? type"
+  to: "Types.class_object?(type) ? type"
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "declines inside a `def self.x` at the top level of a file"
 
@@ -416,18 +416,11 @@
   example: "answers `ClassOf[NilClass]` for `#class` on nil"
 
 - why: "024.85's union `#class` -- leaving a union to the caller's own per-branch fallback, which silently drops the nil branch instead of answering about it."
-  file: core/lib/ovallsp/types.rb
-  from: "      when Union\n        members = receiver_type.members.map { |member| class_of(member) }\n        normalize_union(members) if members.none?(&:nil?)\n"
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "        return Types.join(union.members.map { |member| resolve(member, call) }) if asks_class?(call)\n\n"
   to: ""
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "answers about every branch of a union, including the nil one"
-
-- why: "024.85's all-or-nothing union rule -- letting a branch `class_of` cannot name into `normalize_union`, which renders a raw nil as an empty member."
-  file: core/lib/ovallsp/types.rb
-  from: "        normalize_union(members) if members.none?(&:nil?)"
-  to: "        normalize_union(members)"
-  spec: spec/ovallsp/self_receiver_spec.rb
-  example: "declines whole for a union with a branch it cannot name"
 
 - why: "024.85's container `#class` -- a Generic that is a real class answering nothing, so `[1].class` loses the type `base_nominal` already knows."
   file: core/lib/ovallsp/types.rb
@@ -437,9 +430,9 @@
   example: "answers a class object for `#class` on a container"
 
 - why: "024.85's `#class` call shape -- treating somebody's own `class(1)` or `class { }` as the built-in, which asserts a class object about a call this engine has not resolved."
-  file: core/lib/ovallsp/types.rb
-  from: "node.receiver && node.name == :class && node.arguments.nil? && node.block.nil?"
-  to: "node.receiver && node.name == :class"
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "def asks_class?(call) = call.name == :class && call.bare? && !call.block"
+  to: "def asks_class?(call) = call.name == :class"
   spec: spec/ovallsp/self_receiver_spec.rb
   example: "leaves a `class` call carrying arguments or a block to ordinary resolution"
 - why: "024.137's exact-match ranking -- ranking against the raw query rather than the downcased needle, which the fixture first written for it could not distinguish because the exact name sorted first on the tail key as well."
@@ -484,8 +477,8 @@
 
 - why: "the nameless def's own scope frame -- popping in the guard's method for a push it never made, which hands the enclosing construct's frame away and merges two unrelated locals under one owner#scope_id."
   file: core/lib/ovallsp/parser_service.rb
-  from: "      def walk_nameless_def(node)\n        in_scope(node) { node.each_child_node { |child| child.accept(self) } }\n"
-  to: "      def walk_nameless_def(node)\n        node.each_child_node { |child| child.accept(self) }\n"
+  from: "      def walk_nameless_def(node)\n        in_scope(node) { node.compact_child_nodes.each { |child| child.accept(self) } }\n"
+  to: "      def walk_nameless_def(node)\n        node.compact_child_nodes.each { |child| child.accept(self) }\n"
   spec: spec/ovallsp/parser_def_frame_spec.rb
   example: "gives the def's body a scope of its own rather than the block's"
 
@@ -498,15 +491,15 @@
 
 - why: "a concern's class_methods body being a namespace body and not a block -- dispatching it through the block visitor gives it a block frame, and an unreadable macro written there stops opening the surface it must."
   file: core/lib/ovallsp/parser_service.rb
-  from: "          node.block.each_child_node { |child| child.accept(self) }\n"
+  from: "          node.block.compact_child_nodes.each { |child| child.accept(self) }\n"
   to: "          node.block.accept(self)\n"
   spec: spec/ovallsp/parser_def_frame_spec.rb
   example: "opens the ClassMethods surface for an unreadable macro in the block"
 
 - why: "024.253's per-branch fold -- enumerating the whole receiver once instead of each branch, which is what re-derived `conditional` from a fifth lookup that agreed with none of the four."
   file: core/lib/ovallsp/semantic/query_service.rb
-  from: "        per_branch = receiver_members(receiver_type).map { |branch| [branch, branch_members(branch, prefix, context)] }\n"
-  to: "        per_branch = [[receiver_type, branch_members(receiver_type, prefix, context)]]\n"
+  from: "        merge_branches(per_branch)\n"
+  to: "        merge_branches([[receiver_type, branch_members(receiver_type, prefix, context)]])\n"
   spec: spec/ovallsp/semantic/union_branch_members_spec.rb
   example: "still calls a source method only one branch declares conditional"
 - why: "024.252's single authority for `conditional` -- deciding it anywhere but from what each branch enumerated."
@@ -602,8 +595,8 @@
   example: "separates a name only an arrow lambda's body binds from an enclosing local"
 - why: "The block's own frame -- without it a name only the block binds is the same variable as a same-named local written after it."
   file: core/lib/ovallsp/parser_service.rb
-  from: "        @cref = block_cref\n        in_scope(node) { super }\n"
-  to: "        @cref = block_cref\n        super\n"
+  from: "        in_scope(node) { super }\n      ensure\n        @in_included_block"
+  to: "        super\n      ensure\n        @in_included_block"
   spec: spec/ovallsp/parser_scope_frames_spec.rb
   example: "separates a name that only the block binds from a same-named local written after it"
 - why: "Recording LocalVariableTargetNode -- `a, b = 1, 2`, a `for` variable and `rescue => e` are bindings Rename has to rewrite with the rest."
@@ -784,8 +777,8 @@
 # these is a refusal rather than a feature.
 - why: "the blank where the type is not known. A label there is a wrong answer written into the margin, which section 0 ranks below none."
   file: core/lib/ovallsp/server.rb
-  from: "        next unless type.is_a?(Types::Nominal)\n"
-  to: "        next if false\n"
+  from: "        label = Types.uncertain?(type) || type == Types::NIL ? \"\" : Types.display(type)\n"
+  to: "        label = type.to_s\n"
   spec: spec/e2e/capabilities_spec.rb
   example: "I1: labels each local assignment with its inferred type, and nothing it cannot infer"
 - why: "assignments only. Without it every mention of a local is labelled, including reads, which is the parser's write flag being ignored."
@@ -812,43 +805,31 @@
 # explained, so a wrong one is worse than none.
 - why: "insert into the class the call was made on, not whichever the file declares first. A quick fix writes into the user's file and its reasoning is never seen."
   file: core/lib/ovallsp/server.rb
-  from: "      target = @workspace_index.class_declarations(owner).first\n"
+  from: "      target = @workspace_index.class_declarations(owner.name).first\n"
   to: "      target = @workspace_index.class_declarations(summary.declarations.first.symbol_id.name.to_s).first\n"
   spec: spec/e2e/capabilities_spec.rb
   example: "Q1: offers a `def` for an unknown method, inserted into the class it was called on"
-- why: "the distance ceiling. Rewriting one wrong name into an unrelated one is a wrong edit applied with a click, not a fix."
-  file: core/lib/ovallsp/server.rb
-  from: "      return [] unless nearest && levenshtein(written, nearest) <= MAX_ROUTE_HELPER_DISTANCE\n"
-  to: "        return [] unless nearest\n"
+- why: "the nearest helper, not the first one the registry lists: rewriting one wrong name into an unrelated one is a wrong edit applied with a click."
+  file: core/lib/ovallsp/code_actions/closest.rb
+  from: "DidYouMean::SpellChecker.new(dictionary: names - [written]).correct(written).first&.to_s"
+  to: "names.first&.to_s"
   spec: spec/e2e/capabilities_spec.rb
   example: "Q2: replaces an unknown route helper with the closest one the application has"
-- why: "the nearest helper, not the first one the registry lists."
-  file: core/lib/ovallsp/server.rb
-  from: "      nearest = @route_registry.completion_names.min_by { |name| levenshtein(written, name) }\n"
-  to: "        nearest = @route_registry.completion_names.first\n"
-  spec: spec/e2e/capabilities_spec.rb
-  example: "Q2: replaces an unknown route helper with the closest one the application has"
-- why: "surplus only. With too few arguments there is no value to write, and offering a fix there would put this engine's guess into the user's file."
-  file: core/lib/ovallsp/server.rb
-  from: "      return [] unless keep && locations.length > keep\n"
-  to: "        return [] unless keep\n"
-  spec: spec/e2e/capabilities_spec.rb
-  example: "Q3: removes surplus arguments, and offers nothing when there are too few"
 
 # 024.86 and the `@ivar` completion promise, 0.3.0. One missing seed
 # produced both halves, and the decline is the third decision.
-- why: "024.86's decline where two methods assign one ivar types that disagree. Picking one is a wrong answer at a position where the code has no single one, and a hover is read as the engine's claim."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "            disputed << name\n"
-  to: "            merged[name] = type\n"
+- why: "024.86, one step on: where two methods assign one ivar types that disagree it is either, and answering with the first is a wrong answer half the time."
+  file: core/lib/ovallsp/inference/member_variables.rb
+  from: "          joined = Types.join(types)\n          joined == Types::NIL ||"
+  to: "          joined = types.first\n          joined == Types::NIL ||"
   spec: spec/e2e/capabilities_spec.rb
-  example: "H8: types an ivar assigned in another method, and declines where two methods disagree"
+  example: "H8: types an ivar assigned in another method, and names both where two methods disagree"
 - why: "024.86's seed itself. The descent gives each `def` a fresh environment, which is right for locals and wrong for instance variables -- without this an ivar assigned in another method is invisible for its type and for its name."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "      locate(node.body, offset, parameter_env(node).merge(sibling_ivar_env(node)))\n"
-  to: "      locate(node.body, offset, parameter_env(node))\n"
+  file: core/lib/ovallsp/inference/file_analysis.rb
+  from: "def variables_of(owner, singleton:) = @members.scope(owner, singleton: singleton)"
+  to: "def variables_of(_owner, singleton:) = nil"
   spec: spec/e2e/capabilities_spec.rb
-  example: "H8: types an ivar assigned in another method, and declines where two methods disagree"
+  example: "H8: types an ivar assigned in another method, and names both where two methods disagree"
 - why: "the sigil being part of the name being typed. Without it the prefix at `@` is empty, which matches every name in scope and selects none of the ivars -- the completion has the names and cannot pick them."
   file: core/lib/ovallsp/server.rb
   from: "      left -= 1 while left.positive? && text[left - 1] == \"@\"\n"
@@ -908,15 +889,15 @@
   spec: spec/ovallsp/server_rename_spec.rb
   example: "rewrites a parameter's own binding site, not only its uses"
 - why: "The singleton side holds different variables. Without this an `@x` written in `def self.build` was offered inside instance methods, where it reads nil."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "        @nodes << node unless node.receiver\n"
-  to: "        @nodes << node\n"
+  file: core/lib/ovallsp/inference/file_analysis.rb
+  from: "next unless frame.owner == owner && Types.class_object?(frame.self_type) == singleton"
+  to: "next unless frame.owner == owner"
   spec: spec/e2e/capabilities_spec.rb
   example: "C15: offers the instance side only, including names it cannot type"
 - why: "A name the type walk cannot type is still a name the class assigns; `@memo ||= []` was missing from a list the reader reads as complete."
-  file: core/lib/ovallsp/local_inferencer.rb
-  from: "        merged[key] = Types::UNKNOWN unless merged.key?(key) || disputed.include?(key)\n"
-  to: "        nil unless merged.key?(key) || disputed.include?(key)\n"
+  file: core/lib/ovallsp/inference/member_variables.rb
+  from: "(?=\\s*(?:=(?![=~>])|\\|\\|=|"
+  to: "(?=\\s*(?:=(?![=~>])|"
   spec: spec/e2e/capabilities_spec.rb
   example: "C15: offers the instance side only, including names it cannot type"
 - why: "A sigil inside a string is text. Without the mask, typing an address into a string opened the class's instance variables."
@@ -951,16 +932,16 @@
   example: "offers none of Ruby's private methods after a dot"
 - why: "A Struct or Data constant naming its members in the call; without it `Seed.new.` offers 51 items and not `seed`."
   file: core/lib/ovallsp/parser_service.rb
-  from: "          record_assigned_struct_members(node)\n"
+  from: "          record_generated_members(node.value, owner)\n"
   to: "          nil\n"
   spec: spec/ovallsp/struct_members_spec.rb
   example: "records a reader and a writer for each Struct member"
 - why: "A signature chain RBS declares and cannot build reads as a class with no ancestors; without the refusal, every argument-type report over rbs's own signatures is the class called incompatible with itself."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "        return nil if chains.any? { |chain| Signatures::Environment.unavailable?(chain) }\n"
-  to: "        return nil if false\n"
+  file: core/lib/ovallsp/inference/classes.rb
+  from: "        complete &&= chains.none? { |chain| chain && Signatures::Environment.unavailable?(chain) }\n"
+  to: ""
   spec: spec/ovallsp/diagnostics/unbuildable_signature_chain_spec.rb
-  example: "does not report the class against itself"
+  example: "declines a real mismatch when the argument's own chain is unavailable"
 - why: "A round may not repeat the previous round's method; without the refusal a closing round that closes nothing reads as closing the loop."
   file: scripts/review_round.rb
   from: "previous && previous[1] == method"
@@ -1273,10 +1254,10 @@
   to: "    shipped = published_versions(artifacts) | changelog_versions(changelog)\n"
   spec: spec/meta/deferred_findings_spec.rb
   example: "leaves an entry alone when its target is the release the branch is preparing"
-- why: "The Define quick fix on a class made by assignment: without the refusal it inserts at `end - 3`, which on `Widget = Class.new(Base)` lands inside the superclass expression and leaves a file that does not parse."
-  file: core/lib/ovallsp/server.rb
-  from: "      return [] if declared_by_assignment?(target)\n"
-  to: "      return [] if false\n"
+- why: "The Define quick fix on a class made by assignment: without the refusal it looks for a body to write in where `Widget = Class.new(Base)` has none, and the request fails instead of offering nothing."
+  file: core/lib/ovallsp/code_actions/method_definition.rb
+  from: "        return nil unless body&.end_keyword_loc\n"
+  to: "        return nil if false\n"
   spec: spec/ovallsp/server_code_action_spec.rb
   example: "offers no definition fix for a class made by assignment with a parent"
 - why: "A Ruby keyword as a method's new name: without the widened set, `end`/`if`/`class` are accepted and the rewritten receiverless call sites do not parse."
@@ -1347,8 +1328,8 @@
   example: "still reports a call with a receiver written after a macro"
 - why: "`#record_open_surface` reads the same call-local value: the ivar it read before was stale after any call with a receiver, so `self.delegate(*NAMES, to: :inner)` written under an `attr_reader` left the surface closed over a macro this parser cannot read."
   file: core/lib/ovallsp/parser_service.rb
-  from: "        return if RECORDING_CALLS.include?(node.name) && read_as_a_macro\n"
-  to: "        return if RECORDING_CALLS.include?(node.name)\n"
+  from: "return if read_as_a_macro && (RECORDING_CALLS.include?(node.name) || MODULE_ATTRIBUTE_DSLS.key?(node.name))"
+  to: "return if RECORDING_CALLS.include?(node.name)"
   spec: spec/ovallsp/diagnostics/class_body_macro_spec.rb
   example: "opens the surface for an unreadable macro written after a readable one"
 - why: "An `included`/`prepended` hook calling something on the class opens the module's hook surface: without it a class whose hook calls `base.include(M)` or `base.class_eval` looks fully enumerated and every method the hook gave it is reported."
@@ -1383,8 +1364,8 @@
   example: "declares nothing from a macro written inside a method body"
 - why: "A `respond_to?` guard scopes to a line range: without it, a guard silences the same name called unguarded anywhere in the file, which is the forgotten-guard mistake."
   file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "        guards.any? { |guard| guard.name == name && line >= guard.first_line && line <= guard.last_line }\n"
-  to: "        guards.any? { |guard| guard.name == name }\n"
+  from: "guard.name == name && (guard.first_line..guard.last_line).cover?(line + 1)"
+  to: "guard.name == name"
   spec: spec/ovallsp/diagnostics/class_body_macro_spec.rb
   example: "does not carry the guard into another method"
 - why: "The guard covers the consequent, not the whole body: scoped to the enclosing body, a guard written in the false arm exempts the true arm, where Ruby raises."
@@ -1412,9 +1393,9 @@
   spec: spec/ovallsp/workspace_diagnostics_spec.rb
   example: "is taken before the content is read, not after"
 - why: "A guard is about `self`, so it exempts only calls on self: by name alone it silenced the same name on another object, about which the guard says nothing."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "        return false unless candidate.receiver.nil? || written_self?(candidate)\n"
-  to: ""
+  file: core/lib/ovallsp/diagnostics/call_checker.rb
+  from: "return [] if on_self && (!site.self_known || @guarded.call(name, range[:start][:line]))"
+  to: "return [] if (on_self && !site.self_known) || @guarded.call(name, range[:start][:line])"
   spec: spec/ovallsp/diagnostics/class_body_macro_spec.rb
   example: "still reports the guarded name on another object"
 - why: "`self.respond_to?` is the same guard: reading only a nil receiver left the explicit spelling, ordinary in application code, reported."
@@ -1424,33 +1405,33 @@
   spec: spec/ovallsp/diagnostics/class_body_macro_spec.rb
   example: "reads an explicit self on the guard"
 - why: "A constant reference is decided by the lookup, not the simple name: answering from the candidate list alone accepted a bare name on an unrelated namespace's constant and reported one an ancestor declares."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "        owners.any? { |owner| reach.include?(owner) }\n"
-  to: "        true\n"
+  file: core/lib/ovallsp/diagnostics/constant_lookup.rb
+  from: "@index.constant_declaration_owners(name).include?(owner)"
+  to: "@index.constant_declaration_owners(name).any?"
   spec: spec/ovallsp/diagnostics/workspace_constant_spec.rb
   example: "reports a bare name only another namespace declares"
 - why: "The reach includes each frame's ancestors: without them `Child::LIMIT` is reported although `Parent` declares it, which Ruby resolves."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "          entries.each { |entry| reach << Index::SymbolId.qualify_owner(entry.name_or_nil.to_s) }\n"
-  to: ""
+  file: core/lib/ovallsp/diagnostics/constant_lookup.rb
+  from: "(names.first ? ancestors(names.first) : [])"
+  to: "[]"
   spec: spec/ovallsp/diagnostics/workspace_constant_spec.rb
   example: "does not report a constant an ancestor declares"
 - why: "An unbuildable chain declines: `no ancestor declares it` answered from a chain with an unidentified link is an assertion made from a question that could not be asked."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "          return nil unless entries.all? { |entry| chain_link_understood?(entry, context) }\n"
-  to: ""
+  file: core/lib/ovallsp/diagnostics/constant_lookup.rb
+  from: "unless entries.all?(&:identified?) && names"
+  to: "unless names"
   spec: spec/ovallsp/diagnostics/workspace_constant_spec.rb
   example: "declines when the ancestry cannot be built"
 - why: "Identified is not understood: a link naming something nothing can see behind -- `class Pool < Impl` where `Impl = RubyImpl` -- stops the chain, and reading it as complete reports the real ancestor's constants."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "        return false unless entry.identified?\n        return true if context.workspace_index.type_kind(entry.name_or_nil)\n"
-  to: "        return entry.identified?\n"
+  file: core/lib/ovallsp/diagnostics/constant_lookup.rb
+  from: " && names.all? { |entry| class?(entry) }"
+  to: ""
   spec: spec/ovallsp/diagnostics/workspace_constant_spec.rb
   example: "declines when a link in the chain names something it cannot see behind"
 - why: "A written namespace is resolved with the nesting it was written in: a workspace-wide pick among three gems' `Utils` put the constant outside the reach of whichever ranked first."
-  file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "        return owners_reachable_from([namespace], context, nesting: candidate.lexical_nesting) if namespace != written\n"
-  to: "        return owners_reachable_from([namespace], context) if namespace != written\n"
+  file: core/lib/ovallsp/diagnostics/constant_lookup.rb
+  from: "written.start_with?(\"::\") ? [nil] : scopes_from(nesting)"
+  to: "[nil]"
   spec: spec/ovallsp/diagnostics/workspace_constant_spec.rb
   example: "resolves a written namespace with the nesting it was written in"
 - why: "A clear is floored by the index generation: keeping only the last published generation recorded nothing for a clear with no prior publish, and let a result one generation above the last publish land after it."
@@ -1497,14 +1478,14 @@
   example: "records the unresolvable target as one entry with no name and no tail"
 - why: "A call guarded by a receiverless `respond_to?` is one the author has already said may not be there; without the exemption the check reports the idiom written to be safe about exactly what it reports."
   file: core/lib/ovallsp/diagnostics/engine.rb
-  from: "          next if guarded_here?(guards, candidate)\n"
-  to: "          next if false\n"
+  from: "{ guarded_here?(guards, name, line) }"
+  to: "{ false }"
   spec: spec/ovallsp/diagnostics/class_body_macro_spec.rb
   example: "does not report a call the file guards with respond_to?"
 
 - why: "`#signatures_reloaded` actually clears the memo: it is the third input to a chain and the only one that changes without either index being written to."
   file: core/lib/ovallsp/semantic/hierarchy_index.rb
-  from: "      def signatures_reloaded\n        @mutex.synchronize { @ancestors_memo.clear }\n      end\n"
+  from: "      def signatures_reloaded\n        @mutex.synchronize do\n          @generation += 1\n          @ancestors_memo.clear\n        end\n      end\n"
   to: "      def signatures_reloaded; end\n"
   spec: spec/ovallsp/semantic/hierarchy_index_spec.rb
   example: "reflects a signature environment that reloaded under it"
@@ -1529,8 +1510,8 @@
 
 - why: "The gem index is an input to a chain and swapping it bumps no generation: without the clear, a chain computed before the Runtime Agent installed its index keeps an answer the gem index would have changed."
   file: core/lib/ovallsp/semantic/hierarchy_index.rb
-  from: "          @gem_index = index\n          @ancestors_memo.clear\n"
-  to: "          @gem_index = index\n"
+  from: "          @gem_index = index\n          @generation += 1\n          @ancestors_memo.clear\n"
+  to: "          @gem_index = index\n          @generation += 1\n"
   spec: spec/ovallsp/semantic/hierarchy_index_spec.rb
   example: "reflects a gem index installed after a chain was computed"
 
@@ -1576,26 +1557,19 @@
   spec: "spec/meta/test_runner_spec.rb"
   example: "test runner balances recorded file durations without splitting a file"
 
-- why: "Task 064 W0: safe mode cannot be expanded by a severity entry"
-  file: "core/lib/ovallsp/diagnostics/engine.rb"
-  from: "        if MODE_RANK.fetch(configuration.mode) >= MODE_RANK.fetch(:standard)\n"
-  to: "        if true\n"
+- why: "A constant is missing only once everything that could define it has been read; asked earlier, the check reports the constants of the gems still unread."
+  file: core/lib/ovallsp/diagnostics/engine.rb
+  from: "certain = context.method_resolver.library_state == :complete"
+  to: "certain = true"
   spec: "spec/ovallsp/diagnostics/engine_spec.rb"
-  example: "does not enable unresolved constants through severity in safe mode"
+  example: "leaves unresolved constants out until every gem is accounted for"
 
-- why: "Task 064 W0: warning checks cannot be escalated to error"
-  file: "core/lib/ovallsp/diagnostics/configuration.rb"
-  from: "            next if SEVERITY_RANK.fetch(severity) < SEVERITY_RANK.fetch(baseline)\n"
-  to: ""
+- why: "A setting for a check this server does not have must not be kept as one."
+  file: core/lib/ovallsp/diagnostics/configuration.rb
+  from: "next unless DEFAULT_SEVERITIES.key?(code) && severity"
+  to: "next unless severity"
   spec: "spec/ovallsp/diagnostics/configuration_spec.rb"
-  example: "normalizes the approved checks without accepting aliases or escalations"
-
-- why: "Task 064 W0: unknown check keys cannot acquire an override"
-  file: "core/lib/ovallsp/diagnostics/configuration.rb"
-  from: "            next unless baseline && severity\n"
-  to: "            baseline ||= :warning\n            next unless severity\n"
-  spec: "spec/ovallsp/diagnostics/configuration_spec.rb"
-  example: "normalizes the approved checks without accepting aliases or escalations"
+  example: "accepts any severity for a check it knows, and nothing for one it does not"
 
 - why: "Task 064 W0: the server snapshot cannot expose a writable severity map"
   file: "core/lib/ovallsp/diagnostics/configuration.rb"
@@ -1639,13 +1613,6 @@
   spec: "spec/ovallsp/server_signature_help_active_parameter_spec.rb"
   example: "selects an overload whose rest can receive an argument past every fixed parameter"
 
-- why: "064 P3 auto-require: stdlib path"
-  file: "core/lib/ovallsp/server.rb"
-  from: "\"JSON\" => \"json\""
-  to: "\"JSON\" => \"uri\""
-  spec: "spec/ovallsp/server_code_action_spec.rb"
-  example: "offers json without a diagnostic and the versioned edit runs in isolated Ruby"
-
 - why: "064 P3 auto-require: versioned client capability"
   file: "core/lib/ovallsp/server.rb"
   from: "@versioned_document_edits && @cold_index_complete && !@cold_indexing"
@@ -1669,21 +1636,14 @@
 
 - why: "064 P3 auto-require: plain Ruby boundary"
   file: "core/lib/ovallsp/server.rb"
-  from: "      return [] unless auto_require_plain_workspace?(document)\n"
-  to: ""
+  from: "      return [] unless inside_workspace?(document.uri) && !rails_workspace?\n"
+  to: "      return [] unless inside_workspace?(document.uri)\n"
   spec: "spec/ovallsp/server_code_action_spec.rb"
   example: "declines for a loaded constant with a real ready Agent and after it stops"
 
-- why: "064 P3 auto-require: lexical identity"
-  file: "core/lib/ovallsp/server.rb"
-  from: "        next unless candidate.name.start_with?(\"::\") || (candidate.owner.nil? && candidate.lexical_nesting.empty?)\n"
-  to: ""
-  spec: "spec/ovallsp/server_code_action_spec.rb"
-  example: "declines for a nested bare constant"
-
 - why: "064 P3 auto-require: workspace conflict"
   file: "core/lib/ovallsp/server.rb"
-  from: "        next unless @workspace_index.find_by_simple_name(name).empty?\n"
+  from: "        next unless @workspace_index.find_by_simple_name(candidate.name.delete_prefix(\"::\").split(\"::\").first).empty?\n"
   to: ""
   spec: "spec/ovallsp/server_code_action_spec.rb"
   example: "declines when another workspace file declares the same constant"
@@ -1694,41 +1654,6 @@
   to: ""
   spec: "spec/ovallsp/server_code_action_spec.rb"
   example: "honours context.only and the selected range"
-
-- why: "064 P3 auto-require: current syntax"
-  file: "core/lib/ovallsp/server.rb"
-  from: "      return [] unless parsed.success?\n"
-  to: ""
-  spec: "spec/ovallsp/server_code_action_spec.rb"
-  example: "declines for broken syntax"
-
-- why: "064 P3 auto-require: conditional imports"
-  file: "core/lib/ovallsp/server.rb"
-  from: "          return [] unless leading_requires.include?(node)\n"
-  to: ""
-  spec: "spec/ovallsp/server_code_action_spec.rb"
-  example: "declines for an unrelated conditional require"
-
-- why: "064 P3 auto-require: parenthesized duplicate"
-  file: "core/lib/ovallsp/server.rb"
-  from: "        next if existing.include?(path)\n"
-  to: ""
-  spec: "spec/ovallsp/server_code_action_spec.rb"
-  example: "declines for a parenthesized require"
-
-- why: "064 P3 auto-require: BEGIN execution order"
-  file: "core/lib/ovallsp/server.rb"
-  from: "        return [] if node.is_a?(Prism::PreExecutionNode)\n"
-  to: ""
-  spec: "spec/ovallsp/server_code_action_spec.rb"
-  example: "declines for a BEGIN hook"
-
-- why: "064 P3 auto-require: syntactic insertion boundary"
-  file: "core/lib/ovallsp/server.rb"
-  from: "        next if offset > first_execution || statements.any? do |node|\n          node.location.start_offset < offset && offset < node.location.end_offset\n        end\n"
-  to: ""
-  spec: "spec/ovallsp/server_code_action_spec.rb"
-  example: "declines for a require-looking line inside a heredoc"
 
 - why: "064 Step 8: a configuration change refreshes closed diagnostics as well as open buffers"
   file: "core/lib/ovallsp/server.rb"
@@ -1753,7 +1678,7 @@
 
 - why: "064 Step 8: a final non-BMP header uses UTF-16 columns"
   file: "core/lib/ovallsp/code_actions/require_insertion.rb"
-  from: "          character = chomped.last.encode(\"UTF-16LE\").bytesize / 2\n"
-  to: "          character = chomped.last.length\n"
+  from: "lines.last.encode(\"UTF-16LE\").bytesize / 2"
+  to: "lines.last.length"
   spec: "spec/ovallsp/code_actions/require_insertion_spec.rb"
   example: "appends after a non-BMP final header using UTF-16 columns"

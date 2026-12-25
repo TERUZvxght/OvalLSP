@@ -109,4 +109,24 @@ RSpec.describe Ovallsp::VendorCompatibility do
       expect(result.reason).to include("could not read vendor platform manifest")
     end
   end
+
+  describe ".gems_new_enough?" do
+    it "refuses what Ruby 3.3 ships, and takes what Ruby 3.4 does" do
+      expect(described_class.gems_new_enough?(prism: "0.19.0", rbs: "3.4.0")).to be(false)
+      expect(described_class.gems_new_enough?(prism: "1.2.0", rbs: "3.4.0")).to be(false)
+      expect(described_class.gems_new_enough?(prism: "1.2.0", rbs: "3.8.0")).to be(true)
+    end
+
+    it "asks for the same versions as the gemspec and the extension" do
+      root = File.expand_path("../../..", __dir__)
+      gemspec = File.read(File.join(root, "core/ovallsp.gemspec"))
+      extension = File.read(File.join(root, "vscode/src/platformCompatibility.ts"))
+
+      described_class::MINIMUM.each do |name, version|
+        expect(gemspec).to include(%(add_dependency "#{name}", ">= #{version}"))
+        expect(File.read(File.join(root, "core/gemfiles/oldest.gemfile"))).to match(/gem "#{name}", "#{version}\./)
+        expect(extension).to include("MINIMUM_#{name.upcase} = '#{version}'")
+      end
+    end
+  end
 end

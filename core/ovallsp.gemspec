@@ -16,8 +16,8 @@ Gem::Specification.new do |spec|
   spec.executables = ["ovallsp"]
   spec.require_paths = ["lib"]
 
-  spec.add_dependency "prism", ">= 0.24"
-  spec.add_dependency "rbs", ">= 3.0"
+  spec.add_dependency "prism", ">= 1.2"
+  spec.add_dependency "rbs", ">= 3.8"
 
   # Three pasted interpreter sessions ask Ruby about `delegate` and
   # `ActiveSupport::Concern`, so `scripts/check_interpreter_sessions.rb`

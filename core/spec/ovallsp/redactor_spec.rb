@@ -33,6 +33,16 @@ RSpec.describe Ovallsp::Redactor do
       expect(described_class.redact(message)).to eq(message)
     end
 
+    it "leaves a longer name that begins as the HOME directory does" do
+      original_home = ENV["HOME"]
+      ENV["HOME"] = "/root"
+      begin
+        expect(described_class.redact("spec/a/rooted_spec.rb in /root/a and /root")).to eq("spec/a/rooted_spec.rb in ~/a and ~")
+      ensure
+        ENV["HOME"] = original_home
+      end
+    end
+
     it "replaces this process' own HOME directory with ~" do
       original_home = ENV["HOME"]
       begin

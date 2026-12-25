@@ -18,8 +18,8 @@ planned, are in
 
 ## 0.4.0 — Refinements
 
-- **Per-check severity settings.** `ovallsp.diagnostics.severities` lowers enabled checks to warning, information or hint, or suppresses them with none. Syntax errors can retain error. Removing overrides restores defaults; open and closed files refresh. Safe mode remains the default, with no public mode or unresolved-constant opt-in.
-- **Auto-`require` insertion.** Explicit quick fixes for JSON, URI and Pathname in a supported plain Ruby file, including requests with no diagnostics. Rails, bundle/Ruby selector environments, name conflicts and uncertain syntax are declined. Stale CodeAction application is not guaranteed safe; obtain a fresh action after editing.
+- **Per-check severity settings.** `ovallsp.diagnostics.severities` lowers enabled checks to warning, information or hint, or suppresses them with none. Syntax errors can retain error. Removing overrides restores defaults; open and closed files refresh. Since 0.5.0 a severity can also be raised, and a check that is off switched on.
+- **Auto-`require` insertion.** A quick fix for constants of the standard library, without a diagnostic; the whole of it, in any project that is not Rails, since 0.5.0.
 - **Signature help highlights the matching parameter.** Keywords match by name regardless of order; excess, unknown and ambiguous arguments have no highlighted range. See the [capability table](EXTENSION_CAPABILITIES.md) for S4, G20 and Q4.
 
 ## 0.4.1 — Performance, concurrency and test isolation (unreleased)
@@ -30,7 +30,16 @@ This patch records partial repairs to existing guarantees, not new capability pr
 - Remove the outer-lock wait for workspace symbol search; retain internal synchronization and acknowledge remaining search cost.
 - Isolate minimal Rails fixtures per example and permit the real Rails integration file to run in parallel; keep CI at one worker.
 
-The 300ms re-analysis target, fully isolated inference state and cooperative cancellation remain unverified or unimplemented. Residual work on 024.38, 024.39, 024.45, 024.62, 024.71 and 024.137 remains open toward 1.0.0.
+Residual work on 024.38, 024.39, 024.45, 024.62, 024.71 and 024.137 remains open toward 1.0.0.
+
+## 0.5.0 — Everyday use (unreleased)
+
+- **Reads your gems.** Installed gems are read from their sources, so they complete, hover, jump and are checked, with or without a lockfile.
+- **Does not wait for the application.** A model's columns, associations and scopes come from `db/schema.rb` and the class bodies.
+- **Reads a template with what draws it.** A partial's locals have types, and a misspelt call in a template is reported.
+- **New things to do.** Folding, selection by syntax, go to implementation, the type hierarchy, an `end` as you type, and more quick fixes.
+
+What remains visible to a user is in [KNOWN_LIMITATIONS](KNOWN_LIMITATIONS.md).
 
 ## 1.0.0 — Guarantees, not features
 
@@ -45,13 +54,3 @@ asterisks in README's matrix instead:
 Until then, every ✅ in README's matrix means "verified on macOS Apple
 Silicon, in a Rails project, with the bundled Core" — and nothing else is
 promised.
-
-### Intermediate trajectory toward 1.0.0 (the 0.4.x patch line)
-
-Per [`PUBLISHING.md`](PUBLISHING.md), enhancements to performance, concurrency, and existing correctness guarantees do not introduce new capabilities and are delivered incrementally as patch releases rather than accumulated on an unreleased omnibus branch. The path to 1.0.0 proceeds in four focused steps:
-
-1. **0.4.1 (Performance, Concurrency & Test Isolation)**: Partial improvements described above; the six residual issues remain open toward 1.0.0.
-2. **0.4.2 (Permitted Pendings & Core Type Model)**: Resolving the four permitted pendings (024.19 argument type evaluation, 024.47 namespaced core class shadowing, 024.13 reopened core classes, 024.224 RBS-only types) to achieve zero skipped specs.
-3. **0.4.3 (Diagnostics Precision & Feature Path Unification)**: Eliminating false positive undefined-method reports over real gem source (024.76, 024.83), unifying internal query paths across hover, completion, and diagnostics (024.100), aligning union member diagnostics (024.88), and wiring gem RBS with stdlib types (024.321, 024.322).
-4. **1.0.0 (Platform & Environment Guarantees)**: Automating multi-platform packaging and CI verification across Windows, Linux, and Intel Mac (024.R4), and verifying full workspace guarantees for plain Ruby projects (024.R1).
-

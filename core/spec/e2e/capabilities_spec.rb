@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "securerandom"
 require "tmpdir"
 require_relative "lsp_client"
 
@@ -348,7 +349,7 @@ end
         line_text = '    ["s", 1, [1], 1.5, :sym, (1..5), /re/, ->(n) { n }, true]'
         {
           '"s"' => "String", " 1," => "Integer", "[1]" => "Array[Integer]", "1.5" => "Float",
-          ":sym" => "Symbol", "(1..5)" => "Range", "/re/" => "Regexp", "->(n)" => "Proc", "true" => "Boolean"
+          ":sym" => "Symbol", "(1..5)" => "Range[Integer]", "/re/" => "Regexp", "->(n)" => "Proc", "true" => "Boolean"
         }.each do |snippet, expected|
           character = line_text.index(snippet) + (snippet.start_with?(" ") ? 1 : 0)
           actual = @client.hover_text(uri, 2, character)
@@ -574,6 +575,14 @@ end
 
           expect(labels).to include("title")
           expect(labels).to include("save")
+        end
+      end
+    end
+
+    it "C22: offers the members of what a partial is given" do
+      with_file("app/views/posts/index.html.erb", %(<% Post.all.each do |entry| %><%= render "card", item: entry %><% end %>\n)) do
+        with_file("app/views/posts/_card.html.erb", "<%= item. %>\n") do |uri|
+          expect(@client.completion_labels(uri, 0, 9)).to include("title", "save")
         end
       end
     end
@@ -1201,7 +1210,7 @@ end
 
       with_file("app/models/iv_probe.rb", source) do |uri|
         labels = @client.completion_labels(uri, 7, 5)
-        expect(labels).to include("@from_setup", "@from_use")
+        expect(labels).to contain_exactly("@from_setup", "@from_use")
       end
     end
 
@@ -1396,7 +1405,27 @@ end
       end
     end
 
-    it "H8: types an ivar assigned in another method, and declines where two methods disagree" do
+    it "G23: reports a misspelt call in a controller, whatever the framework added as it booted" do
+      source = "class MisspeltController < ApplicationController\n  before_action :load\n  def show\n    rendr :show\n    render :show\n" \
+               "    redirect_to posts_path\n    main_app\n  end\n  def load = params\nend\n"
+
+      with_file("app/controllers/misspelt_controller.rb", source) do |uri|
+        expect(@client.wait_for_diagnostic(uri, "rendr")).to include("MisspeltController has no method named `rendr`")
+        expect(@client.diagnostics_by_uri[uri].map { |found| found[:range][:start][:line] }).to eq([3])
+      end
+    end
+
+    it "G24: reports a misspelt call in a template on what its controller gave it" do
+      controller = "class GivenProbeController < ApplicationController\n  def show\n    @entries = Post.all\n  end\nend\n"
+
+      with_file("app/controllers/given_probe_controller.rb", controller) do
+        with_file("app/views/given_probe/show.html.erb", "<% @entries.each do |entry| %><%= entry.title %><%= entry.titel %><% end %>\n") do |uri|
+          expect(@client.wait_for_diagnostic(uri, "titel")).to eq("Post has no method named `titel`")
+        end
+      end
+    end
+
+    it "H8: types an ivar assigned in another method, and names both where two methods disagree" do
       source = <<~SOURCE
         class IvWidget
           def label
@@ -1423,11 +1452,8 @@ end
       with_file("app/models/iv_holder.rb", source) do |uri|
         expect(@client.hover_text(uri, 17, 8)).to include("IvWidget")
 
-        # **Two methods, two different types, so nothing.** Picking one
-        # would be a wrong answer where the code has no single one, and a
-        # hover is read as the engine's claim about the program.
-        expect(@client.hover_text(uri, 17, 18).to_s).not_to include("IvWidget")
-        expect(@client.hover_text(uri, 17, 18).to_s).not_to include("Integer")
+        # It is whichever ran last, so it is either.
+        expect(@client.hover_text(uri, 17, 18).to_s).to include("IvWidget", "Integer")
       end
     end
   end
@@ -1808,6 +1834,20 @@ end
         end
       RUBY
         expect(@client.signature_labels(uri, 4, 10).join(" ")).to include("first")
+      end
+    end
+
+    it "S5: reports it for a call written without parentheses" do
+      with_file("app/models/command_signature_probe.rb", <<~RUBY) do |uri|
+        class CommandSignatureProbe
+          def takes(first, second); end
+
+          def run
+            takes 1, 2
+          end
+        end
+      RUBY
+        expect(@client.signature_labels(uri, 4, 13)).to eq(["takes(first, second)"])
       end
     end
   end
@@ -2431,5 +2471,219 @@ end
       end
     end
   end
+  end
+
+  # A project opened with nothing of it running: no Rails, no trust, no
+  # lockfile. What is known is what its files and the installed gems say.
+  describe "a project that is only read" do
+    before(:all) do
+      @project = group_tmpdir("ovallsp-read-only-")
+      {
+        "db/schema.rb" => "ActiveRecord::Schema[7.1].define do\n  create_table \"books\" do |t|\n    t.string \"title\"\n  end\nend\n",
+        "app/models/application_record.rb" => "class ApplicationRecord < ActiveRecord::Base\nend\n",
+        "app/models/author.rb" => "class Author < ApplicationRecord\nend\n",
+        "app/models/book.rb" => "class Book < ApplicationRecord\n  belongs_to :author\n" \
+                                "  scope :recent, -> { order(:id) }\n  def self.popular = where(id: 1)\nend\n",
+        "app/views/books/_form.html.erb" => "<p></p>\n",
+        "lib/shop.rb" => <<~RUBY,
+          module Shop
+            LIMIT = 3
+
+            class Item
+              def label = "x"
+              def sell(count:, price: 1) = count * price
+            end
+
+            class Book < Item
+              def label = super
+            end
+          end
+        RUBY
+        "lib/late.rb" => "Shop::Item.new.label.upcsae\n"
+      }.each do |path, text|
+        file = File.join(@project, path)
+        FileUtils.mkdir_p(File.dirname(file))
+        File.write(file, text)
+      end
+      @reader = E2E::LspClient.new(@project)
+      @reader.initialize!(trusted: false)
+      @reader.wait_until_ready(agent: false)
+    end
+
+    after(:all) do
+      @reader&.stop
+      FileUtils.remove_entry(@project) if @project
+    end
+
+    # Opens `source` as a file of the project; `|>` is where the cursor is.
+    def at(source, path: "lib/#{SecureRandom.hex(4)}.rb")
+      before, after = source.split("|>")
+      file = File.join(@project, path)
+      FileUtils.mkdir_p(File.dirname(file))
+      uri = @reader.open(file, text: before + after.to_s)
+      [uri, before.count("\n"), before[/[^\n]*\z/].length]
+    end
+
+    def eventually(timeout: 60)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + timeout
+      loop do
+        found = yield
+        return found if found || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+
+        # Long enough for the server to call the project quiet, which is
+        # when it reads what has changed.
+        sleep 1
+      end
+    end
+
+    def targets(found) = found.map { |location| "#{File.basename(location[:uri])}:#{location[:range][:start][:line] + 1}" }
+
+    it "C17: completes what a namespace holds" do
+      expect(@reader.completion_labels(*at("Shop::|>\n"))).to contain_exactly("LIMIT", "Item", "Book")
+    end
+
+    it "C18: completes the keyword arguments a call still takes" do
+      labels = @reader.completion_labels(*at("Shop::Item.new.sell(count: 1, |>)\n"))
+
+      expect(labels).to include("price:")
+      expect(labels).not_to include("count:")
+    end
+
+    it "C19: completes a model's columns and associations" do
+      place = at("Book.new.|>\n")
+
+      expect(eventually { @reader.completion_labels(*place).then { |labels| labels if labels.include?("title") } })
+        .to include("title", "author")
+    end
+
+    it "C20: completes what an installed gem defines" do
+      place = at("require \"rspec/core\"\nresult = RSpec::Core::Configuration.new\nresult.|>\n")
+
+      expect(eventually { @reader.completion_labels(*place).then { |labels| labels if labels.include?("add_setting") } })
+        .to include("add_setting", "after")
+    end
+
+    it "C21: completes a model's scopes and class methods on a query of it" do
+      place = at("Book.where(id: 1).|>\n")
+
+      expect(eventually { @reader.completion_labels(*place).then { |labels| labels if labels.include?("recent") } })
+        .to include("recent", "popular", "where", "each")
+    end
+
+    it "I3: labels the arguments of new with what initialize calls them, and types both sides of a multiple assignment" do
+      uri, = at("class Frame\n  def initialize(width, height) = 1\nend\nFrame.new(1, 2)\na, b = 1, 'x'\n|>")
+
+      expect(@reader.inlay_hints(uri)).to eq([[3, "width:"], [3, "height:"], [4, ": Integer"], [4, ": String"]])
+    end
+
+    it "W9: lists the callees reached through super, send and new" do
+      source = "class Upper\n  def go = 1\nend\nclass Lower < Upper\n  def initialize = 1\n  def other = 1\n" \
+               "  def g|>o\n    super\n    send(:other)\n    Lower.new\n  end\nend\n"
+      item = @reader.prepare_call_hierarchy(*at(source)).first
+
+      expect(@reader.outgoing_calls(item).map { |call| call[:to][:name] }).to contain_exactly("go", "other", "initialize")
+    end
+
+    it "Q5: offers the name that was most likely meant, for a method and for a constant" do
+      uri, = at("class Hammer\n  def strike = 1\nend\nHammer.new.strik\nHamer.new\n|>")
+      found = eventually { @reader.diagnostics_by_uri[uri].to_a.then { |all| all if all.length > 1 } }
+
+      expect(@reader.code_actions(uri, 3, found).map(&:first)).to include("Change to `strike`", "Change to `Hammer`")
+    end
+
+    it "Q6: defines a class method for a call on the class" do
+      uri, = at("class Anvil\n  def known = 1\nend\nAnvil.cast(1)\n|>")
+      found = eventually { @reader.diagnostics_by_uri[uri].to_a.then { |all| all unless all.empty? } }
+
+      expect(@reader.code_actions(uri, 3, found)).to include(["Define `self.cast` in Anvil", [[2, "  def self.cast(arg1)\n  end\n"]]])
+    end
+
+    it "D6: jumps to where a variable is assigned" do
+      local = at("def go(given)\n  total = given\n  tot|>al\nend\n")
+      ivar = at("class Kept\n  def initialize = @kept = 1\n  def go = @ke|>pt\nend\n")
+
+      expect([local, ivar].map { |place| @reader.definitions(*place).map { |found| found[:range][:start][:line] } }).to eq([[1], [1]])
+    end
+
+    it "D7: jumps to the method super, a symbol or a callback calls" do
+      base = "class Under < Shop::Item\n  before :check\n  def label = super\n  def check = 1\nend\n[Under.new].map(&:check)\n"
+      places = ["def label = su|>per", "before :ch|>eck", "map(&:ch|>eck"].map do |marked|
+        at(base.sub(marked.delete("|>"), marked), path: "lib/under.rb")
+      end
+
+      expect(targets(@reader.definitions(*places[0]))).to eq(["shop.rb:5"])
+      expect(targets(@reader.definitions(*places[1]))).to eq(["under.rb:4"])
+      expect(targets(@reader.definitions(*places[2]))).to eq(["under.rb:4"])
+    end
+
+    it "D8: opens the file a string names" do
+      required = at("require_relative \"sh|>op\"\n")
+      rendered = at("<%= render \"fo|>rm\" %>\n", path: "app/views/books/edit.html.erb")
+
+      expect(targets(@reader.definitions(*required))).to eq(["shop.rb:1"])
+      expect(targets(@reader.definitions(*rendered))).to eq(["_form.html.erb:1"])
+    end
+
+    def ask(method, uri, line, character)
+      @reader.raw_request(method, { textDocument: { uri: uri }, position: { line: line, character: character } })
+    end
+
+    it "D9: goes to a class's subclasses, and to where a method is written again" do
+      expect(targets(ask("textDocument/implementation", *at("Shop::It|>em\n")))).to include("shop.rb:9")
+      expect(targets(ask("textDocument/implementation", *at("Shop::Item.new.lab|>el\n")))).to include("shop.rb:10")
+    end
+
+    it "W8: shows what a class is built from and what is built from it" do
+      item, = ask("textDocument/prepareTypeHierarchy", *at("Shop::Bo|>ok\n"))
+      parent, = @reader.raw_request("typeHierarchy/supertypes", { item: item })
+      children = @reader.raw_request("typeHierarchy/subtypes", { item: parent })
+
+      expect([item[:name], parent[:name]]).to eq(["Shop::Book", "Shop::Item"])
+      expect(children.map { |child| child[:name] }).to include("Shop::Book")
+    end
+
+    it "F3: folds, and grows a selection" do
+      uri, line, character = at("class A\n  def go\n    wo|>rd + 1\n  end\nend\n")
+      folds = @reader.raw_request("textDocument/foldingRange", { textDocument: { uri: uri } })
+      selection, = @reader.raw_request("textDocument/selectionRange",
+                                       { textDocument: { uri: uri }, positions: [{ line: line, character: character }] })
+
+      expect(folds.map { |fold| [fold[:startLine], fold[:endLine]] }).to eq([[0, 3], [1, 2]])
+      expect([selection, selection[:parent]].map { |found| found[:range][:end][:character] }).to eq([8, 12])
+    end
+
+    it "F4: writes the end a new block needs, and none where there is one" do
+      asked = lambda do |source|
+        uri, line, character = at(source)
+        @reader.raw_request("textDocument/onTypeFormatting",
+                            { textDocument: { uri: uri }, position: { line: line, character: character }, ch: "\n",
+                              options: { tabSize: 2, insertSpaces: true } })
+      end
+
+      expect(asked.call("def go\n  |>").map { |edit| edit[:newText] }).to eq(["\nend"])
+      expect(asked.call("def go\n  |>\nend\n")).to eq([])
+    end
+
+    it "G21: reports a misspelt method of a core class, and a misspelt local" do
+      messages = lambda do |uri|
+        eventually { @reader.diagnostics_by_uri[uri].to_a.map { |found| found[:message] }.then { |all| all unless all.empty? } }
+      end
+      unopened = messages.call(Ovallsp::UriUtil.from_path(File.join(@project, "lib/late.rb")))
+      uri, = at("def go\n  counter = 1\n  conuter + 1\nend\n|>")
+
+      expect(unopened).to include("String has no method named `upcsae`")
+      expect(messages.call(uri)).to include(a_string_including("conuter"))
+    end
+
+    it "G22: reports a call on something that may be nil, once that is asked for" do
+      uri, = at("found = [\"a\"].find { |x| x }\nfound.upcase\nfound.upcase if found\n|>")
+      @reader.send(:notify, "workspace/didChangeConfiguration",
+                   { settings: { ovallsp: { diagnostics: { severities: { "possible-nil" => "warning" } } } } })
+      reported = eventually do
+        @reader.diagnostics_by_uri[uri].to_a.select { |found| found[:code] == "possible-nil" }.then { |all| all unless all.empty? }
+      end
+
+      expect(reported.to_a.map { |found| found[:range][:start][:line] }).to eq([1])
+    end
   end
 end

@@ -1,53 +1,63 @@
 # frozen_string_literal: true
 
+require "prism"
+
 module Ovallsp
   module CodeActions
-    # Builds the one text edit that adds `require "<path>"` to a document:
-    # after the shebang and magic comments, alphabetically within the first
-    # require group when one exists, and in the document's own line ending.
+    # The one text edit that adds `require "<path>"` to a document: into the
+    # requires the file starts with, in alphabetical order, or after the
+    # shebang and magic comments; in the document's own line ending.
     module RequireInsertion
       MAGIC_COMMENT = /\A#\s*(?:frozen_string_literal|encoding|coding|warn_indent|shareable_constant_value)\s*:/
       EMACS_MAGIC_COMMENT = /\A#.*-\*-.*-\*-/
-      REQUIRE_LINE = /\A\s*require\s+["']([^"']+)["']/
 
       module_function
 
       def build(source_text, require_path)
-        return nil if require_path.nil? || require_path.empty?
-
         eol = source_text.include?("\r\n") ? "\r\n" : "\n"
-        lines = source_text.lines
-        chomped = lines.map(&:chomp)
-        return nil if chomped.any? { |line| line[REQUIRE_LINE, 1] == require_path }
+        lines = source_text.lines.map(&:chomp)
+        text = %(require "#{require_path}")
+        group = first_group(source_text)
+        return at(group_line(group, require_path), text + eol) unless group.empty?
 
-        line = insertion_line(chomped, require_path)
-        text = %(require "#{require_path}") + eol
-        if line == lines.length && !lines.empty? && !lines.last.end_with?("\n")
-          character = chomped.last.encode("UTF-16LE").bytesize / 2
-          edit(line - 1, character, eol + text.chomp(eol))
-        else
-          edit(line, 0, text)
-        end
+        line = header_length(lines)
+        # The file ends without a line break, in its header.
+        return at(line - 1, eol + text, lines.last.encode("UTF-16LE").bytesize / 2) if line == lines.length && line.positive? && !source_text.end_with?("\n")
+        return at(line, text + eol) unless line.positive? && lines[line] == ""
+
+        at(line + 1, text + eol + (lines[line + 1].to_s.empty? ? "" : eol))
       end
 
-      def insertion_line(chomped, require_path)
-        line = 0
-        line += 1 if chomped[line]&.start_with?("#!")
-        line += 1 while chomped[line]&.match?(MAGIC_COMMENT) || chomped[line]&.match?(EMACS_MAGIC_COMMENT)
-
-        first_require = chomped.index { |l| l.match?(REQUIRE_LINE) }
-        return line unless first_require
-
-        line = first_require
-        while (existing = chomped[line]&.[](REQUIRE_LINE, 1))
-          return line if require_path < existing
-
-          line += 1
+      # The requires on consecutive lines the program begins with, each alone
+      # on its line, as `[line, path]`.
+      def first_group(source_text)
+        statements = Prism.parse(source_text).value.statements.body
+        requires = statements.each_with_index.take_while do |node, index|
+          path(node) && (statements[index + 1].nil? || statements[index + 1].location.start_line > node.location.end_line)
         end
+        requires.map { |node, _| [node.location.start_line - 1, path(node)] }
+                .slice_when { |(before, _), (after, _)| after != before + 1 }.first || []
+      end
+
+      def path(node)
+        return unless node.is_a?(Prism::CallNode) && node.name == :require && node.receiver.nil?
+
+        argument = node.arguments&.arguments&.first
+        argument.unescaped if argument.is_a?(Prism::StringNode)
+      end
+
+      def group_line(group, require_path)
+        following = group.find { |_, path| require_path < path }
+        following ? following.first : group.last.first + 1
+      end
+
+      def header_length(lines)
+        line = lines.first.to_s.start_with?("#!") ? 1 : 0
+        line += 1 while lines[line]&.match?(MAGIC_COMMENT) || lines[line]&.match?(EMACS_MAGIC_COMMENT)
         line
       end
 
-      def edit(line, character, new_text)
+      def at(line, new_text, character = 0)
         position = { line: line, character: character }
         { range: { start: position, end: position.dup }, new_text: new_text }
       end

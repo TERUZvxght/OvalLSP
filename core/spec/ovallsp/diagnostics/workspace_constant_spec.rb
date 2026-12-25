@@ -178,7 +178,7 @@ RSpec.describe "a constant the workspace declares (024.330)" do
     it "declines when the ancestry cannot be built" do
       index(elsewhere, uri: "file:///foreign.rb")
 
-      expect(unresolved("class Odd < Struct.new(:a)\n  def go = LIMIT\nend\n")).to be_empty
+      expect(unresolved("class Odd < parent_for(:a)\n  def go = LIMIT\nend\n")).to be_empty
     end
 
     # **The namespace is resolved with the nesting too.** `Parent::LIMIT`

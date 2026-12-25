@@ -69,6 +69,10 @@ module Ovallsp
                  "the call sites are never edited directly here"
         end
 
+        if @workspace_index.declarations_with_uri(symbol_id).any? { |uri, _| @workspace_index.library?(uri) }
+          return "`#{simple_name(symbol_id)}` is declared by an installed gem, whose files are not this workspace's to edit"
+        end
+
         if binding_site_unknown?(symbol_id)
           return "`#{simple_name(symbol_id)}` is a local whose binding site this engine does not record -- a " \
                  "keyword parameter (`def m(by:)`), a hash pattern's shorthand (`in {a:}`), or a numbered " \

@@ -32,16 +32,22 @@ module Ovallsp
       # Nodes whose class alone gives the answer.
       def table
         @table ||= {
-          Prism::IntegerNode => Nominal.new(name: "Integer"),
-          Prism::FloatNode => Nominal.new(name: "Float"),
-          Prism::RationalNode => Nominal.new(name: "Rational"),
-          Prism::StringNode => Nominal.new(name: "String"),
-          Prism::InterpolatedStringNode => Nominal.new(name: "String"),
-          Prism::SymbolNode => Nominal.new(name: "Symbol"),
-          Prism::RangeNode => Nominal.new(name: "Range"),
-          Prism::RegularExpressionNode => Nominal.new(name: "Regexp"),
-          Prism::InterpolatedRegularExpressionNode => Nominal.new(name: "Regexp"),
-          Prism::LambdaNode => Nominal.new(name: "Proc"),
+          Prism::IntegerNode => Types.core("Integer"),
+          Prism::FloatNode => Types.core("Float"),
+          Prism::RationalNode => Types.core("Rational"),
+          Prism::StringNode => Types.core("String"),
+          Prism::InterpolatedStringNode => Types.core("String"),
+          Prism::XStringNode => Types.core("String"),
+          Prism::InterpolatedXStringNode => Types.core("String"),
+          Prism::SourceFileNode => Types.core("String"),
+          Prism::SourceLineNode => Types.core("Integer"),
+          Prism::ImaginaryNode => Types.core("Complex"),
+          Prism::SymbolNode => Types.core("Symbol"),
+          Prism::InterpolatedSymbolNode => Types.core("Symbol"),
+          Prism::RangeNode => Types.core("Range"),
+          Prism::RegularExpressionNode => Types.core("Regexp"),
+          Prism::InterpolatedRegularExpressionNode => Types.core("Regexp"),
+          Prism::LambdaNode => Types.core("Proc"),
           Prism::TrueNode => Nominal.new(name: "Boolean"),
           Prism::FalseNode => Nominal.new(name: "Boolean")
         }.freeze

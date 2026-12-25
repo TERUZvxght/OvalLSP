@@ -310,7 +310,7 @@ RSpec.describe "a method RBS declares only on an ancestor" do
     # at the nearest would show the same line twice -- a choice the call
     # does not have. The count is the assertion; `include` cannot see it.
     it "offers one signature per overload, not one per owner that carries it" do
-      expect(labels(instance("Report"), "puts")).to eq(["puts(...) -> nil"])
+      expect(labels(instance("Report"), "puts")).to contain_exactly(a_string_matching(/\Aputs\(\*\S+ objects\) -> nil\z/))
     end
 
     it "offers one definition jump, not one per owner that carries it" do

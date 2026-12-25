@@ -232,7 +232,7 @@ RSpec.describe "the source range a macro-declared method reports (024.27)" do
     it "still reports a plain `def` unchanged, and still lists every name" do
       expect(rows.fetch("plain")[:range]).to eq(span(6, "def plain = 1"))
       expect(rows.fetch("plain")[:selectionRange]).to eq(span(6, "plain"))
-      expect(rows.keys).to contain_exactly("alpha", "alpha=", "beta", "beta=", "active?", "archived?",
+      expect(rows.keys).to contain_exactly("alpha", "alpha=", "beta", "beta=", "statuses", "active?", "archived?",
                                            "recent", "title", "author", "calc", "plain", "quoted")
     end
   end

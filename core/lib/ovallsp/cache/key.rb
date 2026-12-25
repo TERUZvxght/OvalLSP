@@ -66,6 +66,10 @@ module Ovallsp
       # unmarshals into a shape with one member fewer, which is what this
       # number exists to refuse.
       #
+      # 9: what a summary records of the same source widened -- the members
+      # a `Struct.new ... do` and a `class_attribute` declare -- and a
+      # cache written under 8 would go on answering without them.
+      #
       # **Not a bump, and deliberately not numbered.** 0.3.0 also added
       # `singletonAncestors`, and 0.3.1 the visibility split, to what the
       # Agent reports; neither is a FileSummary shape and neither needs a
@@ -75,7 +79,7 @@ module Ovallsp
       # had. One numbered `7:` for a bump that did not happen invites the
       # next real bump to take the number, and the list would then skip a
       # value it is the record of. The real bump to 8 is above.
-      SCHEMA_VERSION = 8
+      SCHEMA_VERSION = 9
 
       module_function
 

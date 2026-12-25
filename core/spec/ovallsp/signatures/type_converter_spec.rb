@@ -19,8 +19,8 @@ RSpec.describe Ovallsp::Signatures::TypeConverter do
       expect(described_class.convert(rbs_type("::Array[::Integer]")).to_s).to eq("Array[Integer]")
     end
 
-    it "keeps only the value type for a two-argument generic (Hash[K, V])" do
-      expect(described_class.convert(rbs_type("::Hash[::Symbol, ::String]")).to_s).to eq("Hash[String]")
+    it "keeps both types of a two-argument generic (Hash[K, V])" do
+      expect(described_class.convert(rbs_type("::Hash[::Symbol, ::String]")).to_s).to eq("Hash[Symbol, String]")
     end
 
     it "converts an optional type to a Union with nil" do

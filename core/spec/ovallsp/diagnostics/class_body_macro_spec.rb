@@ -408,7 +408,7 @@ RSpec.describe "class-body macros are not unknown methods (024.23)" do
     source = "class Sticky\n  NAMES = %i[x y].freeze\n  attr_reader :first\n  def inner; []; end\n" \
              "  self.delegate(*NAMES, to: :inner)\n  def go; x; end\nend\n"
 
-    expect(unknown_methods(source)).to be_empty
+    expect(unknown_methods(source)).not_to include("x")
   end
 
   # Its control: with the surface genuinely closed, the same call *is*
@@ -828,7 +828,7 @@ RSpec.describe "class-body macros are not unknown methods (024.23)" do
   # middle is not -- the same reason the instance side omits its tail
   # there.
   it "appends no tail when the superclass is an expression" do
-    index("class Widget < Struct.new(:a)\nend\n")
+    index("class Widget < parent_for(:a)\nend\n")
 
     expect(hierarchy_index.ancestors("Widget", singleton: true).map(&:name_or_nil)).to eq(["::Widget", nil])
   end

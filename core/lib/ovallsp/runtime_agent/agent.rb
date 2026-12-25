@@ -534,6 +534,8 @@ module Ovallsp
       #   Core's static reading standing, which is the right answer for a
       #   class the workspace really does own.
       def class_answer(name)
+        return surface_answer(name.delete_prefix(SURFACE)) if name.start_with?(SURFACE)
+
         owner, segment = resolve_owner(name)
         return nil unless owner
         return nil unless safely { owner.const_defined?(segment, false) }
@@ -549,6 +551,53 @@ module Ovallsp
         return nil unless value.is_a?(::Module)
 
         { ancestors: safely { value.ancestors.filter_map { |ancestor| module_name(ancestor) } } }
+      end
+
+      SURFACE = "surface:"
+
+      # Everything a class or module answers here. Core asks for what a
+      # class of the application inherits from or includes, which the
+      # application loads to run at all, and for one of its own only once it
+      # is loaded: a file of the workspace is never loaded to answer.
+      def surface_answer(name)
+        owner, segment = resolve_owner(name)
+        return nil unless owner && !workspace_path?(safely { owner.autoload?(segment, false) })
+
+        value = safely { owner.const_get(segment, false) }
+        return nil unless value.is_a?(::Module)
+
+        {
+          instanceMethods: (value.instance_methods + value.private_instance_methods + route_methods(value)).uniq.map(&:to_s),
+          singletonMethods: (value.methods + value.private_methods).uniq.map(&:to_s),
+          dynamicInstance: dynamic_anywhere?(value), dynamicSingleton: dynamic_anywhere?(value.singleton_class)
+        }
+      rescue ::StandardError, ::LoadError
+        nil
+      end
+
+      # Rails puts off drawing the routes, and answers for a helper it has
+      # not defined yet by drawing them.
+      LAZY_ROUTES = "/rails/engine/lazy_route_set.rb"
+
+      def dynamic_anywhere?(mod)
+        mod.ancestors.any? do |ancestor|
+          next false if [::Object, ::Kernel, ::BasicObject].include?(ancestor) || !answers_dynamically?(ancestor)
+
+          %i[method_missing respond_to_missing?].any? do |name|
+            (ancestor.private_method_defined?(name, false) || ancestor.method_defined?(name, false)) &&
+              !ancestor.instance_method(name).source_location&.first.to_s.end_with?(LAZY_ROUTES)
+          end
+        end
+      end
+
+      # Rails gives these to each controller as it is defined, not to the
+      # class it inherits from.
+      def route_methods(mod)
+        return [] unless routes_available? && mod.is_a?(::Class) && defined?(::AbstractController::Base) && mod <= ::AbstractController::Base
+
+        Rails.application.reload_routes_unless_loaded if Rails.application.respond_to?(:reload_routes_unless_loaded)
+        routes = Rails.application.routes
+        [routes.url_helpers, routes.mounted_helpers].flat_map { |helpers| helpers.instance_methods + helpers.private_instance_methods }
       end
 
       # Zeitwerk registers the application's own classes by absolute path

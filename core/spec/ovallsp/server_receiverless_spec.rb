@@ -119,8 +119,10 @@ RSpec.describe "Ovallsp::Server receiverless readings" do
   end
 
   describe "go to definition" do
-    it "does not jump to a method from a local variable of the same name" do
-      expect(ask("textDocument/definition", SOURCE, line: 12, character: 5)).to eq([])
+    it "jumps from a local variable to where it is assigned, not to a method of the same name" do
+      locations = ask("textDocument/definition", SOURCE, line: 12, character: 5)
+
+      expect(locations.map { |location| location[:range][:start][:line] }).to eq([11])
     end
 
     it "does not jump from prose inside a comment" do

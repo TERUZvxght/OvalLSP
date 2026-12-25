@@ -283,13 +283,13 @@ LSP 形式へ変換します。`server_spec.rb` は複数 store の要求とこ�
 要求受信を早める変更ではありません。024.137 の旧 snapshot 案や、内側ロックだけを
 短縮すればすべての要求が改善するという説明とは区別します。
 
-0.4.1 の Engine は解析ごとの AnalysisSession にチェック間の parse result と receiver
-memo を保持します。LocalInferencer は request 開始時の初期化を共通化しましたが、
+Engine のチェックは文書ごとに一度だけ作られる `Inference::FileAnalysis` を共有し、
+構文木も receiver の型もそこから読みます。LocalInferencer は request 開始時の初期化を共通化しましたが、
 状態は依然インスタンス変数であり、独立した並行 request context ではありません。
 外側ロックの一般解除、協調的中断、強制完走の飢餓上限は未実装です。
 
 **この節が最初に書かれたとき、「27 箇所の `Mutex.new` が個別にこの順序を
-守っていた」と書いていました。** `core/lib` には現在 30 箇所あり <!-- measured: mutex-sites = 30 -->
+守っていた」と書いていました。** `core/lib` には現在 32 箇所あり <!-- measured: mutex-sites = 32 -->
 、上の順序が名指ししていたのは
 `Server` の 9 つのうち 3 つだけでした。全体の棚卸しに読めて、実際は一部の
 棚卸しだったことになります。実装と食い違わなくなったことを目的に掲げた節が、

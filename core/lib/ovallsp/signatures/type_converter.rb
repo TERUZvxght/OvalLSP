@@ -17,12 +17,18 @@ module Ovallsp
     # type here and keeps only the value type — the same simplification
     # Task 011's own generic model already accepts project-wide.
     module TypeConverter
+      SELF = Types::TypeParameter.new(name: "self")
+      INSTANCE = Types::TypeParameter.new(name: "instance")
+      CLASS_OF_SELF = Types::TypeParameter.new(name: "class")
+
       module_function
 
       def convert(rbs_type)
         case rbs_type
-        when RBS::Types::ClassInstance, RBS::Types::ClassSingleton, RBS::Types::Interface
+        when RBS::Types::ClassInstance, RBS::Types::Interface
           convert_class_type(rbs_type)
+        when RBS::Types::ClassSingleton
+          Types.class_object(Types.core(simple_name(rbs_type.name)))
         when RBS::Types::Alias
           Types::Nominal.new(name: simple_name(rbs_type.name))
         when RBS::Types::Union
@@ -34,17 +40,21 @@ module Ovallsp
         when RBS::Types::Proc
           convert_function(rbs_type.type)
         when RBS::Types::Tuple
-          Types::Generic.new(name: "Array", type_arg: Types.normalize_union(rbs_type.types.map { |t| convert(t) }))
+          elements = rbs_type.types.map { |t| convert(t) }
+          Types.array_of(Types.normalize_union(elements), elements: elements)
+        when RBS::Types::Record
+          convert_record(rbs_type)
         when RBS::Types::Literal
-          Types::Nominal.new(name: rbs_type.literal.class.name.split("::").last)
-        when RBS::Types::Bases::Nil
-          Types::NIL
-        when RBS::Types::Bases::Bool
-          Types::Nominal.new(name: "Boolean")
-        when RBS::Types::Bases::Any, RBS::Types::Bases::Void, RBS::Types::Bases::Top, RBS::Types::Bases::Bottom,
-             RBS::Types::Bases::Instance, RBS::Types::Bases::Class, RBS::Types::Bases::Self,
-             RBS::Types::Record, nil
-          Types::UNKNOWN
+          boolean = [true, false].include?(rbs_type.literal)
+          boolean ? Types::Nominal.new(name: "Boolean") : Types.core(rbs_type.literal.class.name).with(literal: rbs_type.literal)
+        # Placeholders for the receiver, bound where a receiver is known.
+        # A reader with no receiver substitutes nothing and gets UNKNOWN.
+        when RBS::Types::Bases::Self then SELF
+        when RBS::Types::Bases::Instance then INSTANCE
+        when RBS::Types::Bases::Class then CLASS_OF_SELF
+        when RBS::Types::Bases::Bottom then Types::NEVER
+        when RBS::Types::Bases::Nil then Types::NIL
+        when RBS::Types::Bases::Bool then Types::Nominal.new(name: "Boolean")
         else
           Types::UNKNOWN
         end
@@ -55,12 +65,17 @@ module Ovallsp
       def convert_class_type(rbs_type)
         name = simple_name(rbs_type.name)
         args = rbs_type.respond_to?(:args) ? rbs_type.args : []
-        return Types::Nominal.new(name: name) if args.empty?
+        return Types.core(name) if args.empty?
 
-        # Hash[K, V]-shaped: keep the value type (last arg), matching
-        # Generic's single-argument model; Array[T]/Set[T]-shaped: keep the
-        # one arg they actually have.
-        Types::Generic.new(name: name, type_arg: convert(args.last))
+        Types::Generic.new(name: name, type_args: args.map { |arg| convert(arg) }, rooted: true)
+      end
+
+      def convert_record(rbs_type)
+        fields = rbs_type.all_fields.to_h do |name, (type, required)|
+          converted = convert(type)
+          [name, required ? converted : Types.normalize_union([converted, Types::NIL])]
+        end
+        Types.hash_of(Types.core("Symbol"), Types.normalize_union(fields.values), elements: fields)
       end
 
       # Shared by `RBS::Types::Proc` (a `^(...) -> ...` type expression) and
@@ -85,7 +100,7 @@ module Ovallsp
       def positional_parameter_types(fn)
         return [] unless fn.respond_to?(:required_positionals)
 
-        fn.required_positionals.map { |p| convert(p.type) }
+        (fn.required_positionals + fn.optional_positionals + fn.trailing_positionals).map { |p| convert(p.type) }
       end
 
       # RBS type names are fully-qualified with a leading `::`. This

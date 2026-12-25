@@ -6,6 +6,32 @@ All notable changes to the OvalLSP VS Code extension are documented here.
 Each release leads with what changed; the reasoning, the measurements and
 the disproved approaches are kept below it under **Details**.
 
+## 0.5.0 — unreleased
+
+- Types come from one engine that reads each file once: flow-sensitive locals, narrowing (`if`, `case`/`in`, guards, `&.`), instance variables across methods, blocks, generics, structs, and methods without signatures inferred from their bodies and callers.
+- Installed gems are read from their sources, in the background and once per version, so their classes and methods complete, hover, jump and are checked — with or without a lockfile.
+- Unknown methods are reported on any receiver whose type is certain, including calls on `self` and misspelt locals; unresolved constants are reported once everything they could come from has been read.
+- `ovallsp.diagnostics.severities` can now raise a severity and switch on checks that are off, such as `possible-nil`.
+- Go to definition works on everything a name can be: locals and parameters, instance variables, constants, `super`, `&:symbol`, callback names, associations, `require` and `render` paths, and calls on any line of a chain.
+- Hover shows a declaration in Ruby with its documentation and a link; completion adds namespaces, keyword arguments, keywords, globals and what a class holds.
+- Models are known from `db/schema.rb` and the class bodies alone, so columns and associations complete and carry types before the application has booted, or when it never does.
+- Templates are read with what draws them: a partial's locals have the types its `render` calls give them, and a misspelt call on an instance variable is reported.
+- Completion lists every member, with a model's scopes and class methods on its queries, and instance variables from superclasses and concerns.
+- Signature help names parameters as they are declared, follows the argument you are in, and works for calls without parentheses and for `new`.
+- Quick fixes: replace a misspelt name with the closest one, define a missing method on a class or on `self`, and `Add require` for the whole standard library in any project that is not Rails.
+- Signatures that gems ship in `sig/`, or that `rbs collection` installed, are used.
+- Controllers, jobs and mailers are checked against the running application, so what a gem adds to them is known.
+- Pressing Enter after `def`, `class`, `do` and the like adds the `end` (`editor.formatOnType`).
+- A project on a Ruby that cannot run the server, 3.3 and older included, is served by an installed Ruby 3.4 and has its own gems read.
+- Fixed: on Ruby 3.3 the server started and answered almost nothing, because the parser that Ruby ships is too old.
+- New: folding, expanding a selection by syntax, go to implementation, and the type hierarchy.
+
+### Details
+
+- The model types read from source never lead to an "unknown method" report by themselves; only the running application lists everything a model answers. A class's `enum`, `serialize` and `attribute` decide an attribute's type over its column, in both cases.
+- `enum` now declares the bang methods, the scopes and the listing method beside the predicates, with `prefix` and `suffix` applied.
+- A gem whose source cannot be read makes the checks decline for the classes it extends, not for every class.
+
 ## 0.4.1 — unreleased
 
 - Reuse parsed trees and receiver types across diagnostic checks. In a fixed warmed analysis fixture, whole-source Prism parses fell from four to two with identical findings.

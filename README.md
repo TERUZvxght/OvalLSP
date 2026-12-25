@@ -51,78 +51,65 @@ verified per platform, is what 1.0.0 requires (024.R4).
 | Core starts, reaches a ready state | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | No process survives closing the window | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Hover: literals, constructors, locals | ✅ | ⚠️ | ⚠️ 1.0.0 |
-| Hover: Active Record finders | ✅ | — (no Runtime Agent) | — |
+| Hover: Active Record finders | ✅ | ⚠️ | — |
 | Hover: `@ivar` in a view, from its action | ✅ | ⚠️ | — |
 | Completion: stdlib methods (RBS) | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Completion: workspace class instance methods | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Completion: workspace class singleton methods | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Completion after `self.` | ✅ | ⚠️ | ⚠️ 1.0.0 |
-| Completion: model columns and associations | ✅ | — (no Runtime Agent) | — |
-| Completion: Active Record instance API | ✅ | — (no Runtime Agent) | — |
-| Completion: Active Record class API | ✅ | — (no Runtime Agent) | — |
+| Completion: model columns and associations | ✅ | ✅ | — |
+| Completion: Active Record instance API | ✅ | ⚠️ | — |
+| Completion: Active Record class API | ✅ | ⚠️ | — |
 | Completion: route helpers | ✅ | — (no Runtime Agent) | — |
 | Completion at the start of an identifier — workspace classes, locals in scope, methods callable here | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Completion inserts a call template with tab stops | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Hover on a method shows its parameters | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Go to definition: workspace methods | ✅ | ⚠️ | ⚠️ 1.0.0 |
-| Go to definition: model columns/associations | ✅ | — (no Runtime Agent) | — |
+| Go to definition: model columns/associations | ✅ | ⚠️ | — |
 | Go to definition: stdlib (into RBS) | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Diagnostics: syntax errors | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Diagnostics: unknown method on a workspace class | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Diagnostics: unknown method on a model | ✅ | — (no Runtime Agent) | — |
 | Diagnostics: unknown route helper | ✅ | — (no Runtime Agent) | — |
-| Diagnostics: wrong number of arguments | ⚠️ [^argcount] | ⚠️ | ⚠️ 1.0.0 |
+| Diagnostics: wrong number of arguments | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Diagnostics: unknown method or variable on a class inheriting from a gem | ✅ | ⚠️ | ⚠️ 1.0.0 |
-| Diagnostics: reading an `@ivar` that is never assigned | ⚠️ [^ivar] | ⚠️ | — |
+| Diagnostics: reading an `@ivar` that is never assigned | ✅ [^ivar] | ⚠️ | — |
 | Signature help: workspace, stdlib, route helpers | ✅ | ⚠️ (route helpers: —) | ⚠️ 1.0.0 |
 | Find references, rename [^rename], workspace symbols | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Diagnostics: wrong argument *type* | ⚠️ [^argtype] | ⚠️ | ⚠️ 1.0.0 |
 | Diagnostics across the whole project, not just open files | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Documentation (RDoc/YARD) in hover and completion [^doc] | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Semantic highlighting (local variable vs. method call), in `.rb` and in an ERB template's Ruby regions | ✅ | ⚠️ | ⚠️ 1.0.0 |
-| Completion: Active Record `Relation` API (`where`, `order`, `limit`) | ✅ | — (no Runtime Agent) | — |
+| Completion: Active Record `Relation` API (`where`, `order`, `limit`) | ✅ | ✅ | — |
 | Inlay hints (inferred types, parameter names) | ✅ | ⚠️ | ⚠️ 1.0.0 |
-| Code actions / quick fixes (three of them) | ✅ | ⚠️ | ⚠️ 1.0.0 |
+| Code actions / quick fixes | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Go to type definition | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Call hierarchy (callers and callees) | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Document highlight (occurrences within a file) | ✅ | ⚠️ | ⚠️ 1.0.0 |
 | Completion of `@ivar` names after typing `@` | ✅ | ⚠️ | ⚠️ 1.0.0 |
-| Per-check diagnostic severity settings [^severity] | 0.4.0 | ⚠️ 0.4.0 | ⚠️ 1.0.0 |
-| Auto-`require` insertion [^autorequire] | — | 0.4.0 | ⚠️ 1.0.0 |
-| Signature help: active parameter highlighting [^activeparam] | 0.4.0 | ⚠️ 0.4.0 | ⚠️ 1.0.0 |
+| Per-check diagnostic severity settings [^severity] | ✅ | ⚠️ | ⚠️ 1.0.0 |
+| Auto-`require` insertion [^autorequire] | — | — | ✅ |
+| Signature help: active parameter highlighting [^activeparam] | ✅ | ⚠️ | ⚠️ 1.0.0 |
+| Model columns, associations and scopes before the application has booted | ✅ | ✅ | — |
+| Completion, hover, definition and checks into installed gems | ✅ | ⚠️ | ⚠️ 1.0.0 |
+| A partial's locals, and a misspelt call inside a template | ✅ | ⚠️ | — |
+| Folding, selection by syntax, go to implementation, type hierarchy | ✅ | ⚠️ | ⚠️ 1.0.0 |
 
-[^severity]: Overrides downgrade or suppress checks already enabled in safe mode; they do not enable unresolved-constant or raise severity. Open and closed files refresh after a setting changes; removing overrides restores defaults.
+[^severity]: A severity can be lowered, raised or set to `none`, and a check
+    that is off by default, such as `possible-nil`, can be switched on.
 
-[^autorequire]: JSON, URI and Pathname only, in a plain Ruby file with a top-level or explicit root reference and no workspace conflict. No diagnostic is needed. Rails, bundle/Ruby selector environments and uncertain syntax or insertion positions are declined. Obtain a fresh action after editing: stale CodeAction application is not protected by the current client. See [the capability table](docs/EXTENSION_CAPABILITIES.md).
+[^autorequire]: For the constants of the standard library, where no file of
+    the project requires them yet. Not in a Rails application, which has
+    loaded most of them.
 
 [^activeparam]: Named keywords match independently of argument order. Excess, unknown and ambiguous arguments have no highlighted range; the signature text stays visible.
 
-[^argcount]: Verified by tests that fail if it breaks, and it does fire —
-    but every one of the 14 reports it produces over Ruby's standard
-    library, five Rails gems and minitest is wrong. Each has a recorded
-    cause: `def Const.method` recorded as an instance method (10 of the
-    14), a block's `self` read as the enclosing class, and a receiver
-    resolved by name collision. A corpus of gems is close to the worst
-    case — their dependencies are absent, so names resolve by
-    substitution — and the check's precision on a real application is
-    unmeasured (024.40).
+[^argtype]: Reported only where an RBS or RBI signature with one overload
+    states the parameter's type, and both that and the argument's own type
+    are plain classes.
 
-[^argtype]: The check is verified by a test that fails if it breaks, but
-    it has never fired on real Ruby: **zero** findings over Ruby's
-    standard library, five Rails gems and minitest — 2,042 files —
-    and zero over prism with its own RBS loaded. Every finding it
-    produced before 0.2.0's last review round was wrong, and fixing those
-    left none. It reports only where an RBS/RBI declaration states the
-    parameter type, has exactly one overload and no `*rest`, and both the
-    declared and the argument's own type are plain classes (024.37).
-
-[^ivar]: ✅ would mean a test fails if it breaks in that environment,
-    and the E2E example passes against a hand-written empty
-    `ApplicationController` — a shape `rails new` does not produce.
-    Railties 7.2, 8.0 and 8.1 all generate one that calls `allow_browser
-    versions: :modern`, and a class-body call the analysis does not model
-    silences the check for every view beneath it. So in a default Rails
-    application this check never fires (024.22).
+[^ivar]: Not where something the analysis cannot follow may assign it, such as
+    `instance_variable_set` or another controller drawing the same view.
 
 [^rename]: A method a macro declared — `attr_accessor :name`,
     `delegate :title, to: :author` — is refused rather than renamed. The
@@ -132,33 +119,9 @@ verified per platform, is what 1.0.0 requires (024.R4).
     scope and its stored mapping, or the method a `delegate` calls on
     its target (024.28).
 
-[^doc]: In hover, everywhere the popup names a method: `widget.charge`,
-    a call written with no receiver, and the `def` itself. Inside an ERB
-    template the type is shown without the documentation. In completion it
-    is only the list a `.` produces —
-    the bare-prefix list this release added carries no documentation,
-    because only the receiver path attaches what `completionItem/resolve`
-    needs to find the comment.
+[^doc]: Wherever a method, a class or a constant is named. In completion it
+    is shown, with the signature, for the item you are looking at.
 
-Rows carrying a version are not built anywhere yet; the version is the
-release they are planned for, ordered by what a user notices soonest.
-Each names a **minor** release exactly, never a `0.2.x`-style range: a
-minor release is where something *newly announced* arrives. A patch may
-still turn a row ✅, when the row names something the previous release
-was already understood to do and did not — 0.2.1 did that four times.
-Several rows sharing a version ship together in that release, the way
-0.1.6 shipped five.
-
-Three of the rows above were measured against Pylance, the closest
-well-known reference point for a language server in a dynamically typed
-language. 0.2.0 ships two of them outright — documentation in
-hover (hover said what a thing is and never what it is for) and
-semantic highlighting (Ruby's `foo` is ambiguous between a local
-variable and a method call — the engine already knew which, the editor
-did not) — and the third, project-wide diagnostics (a mistake in a file
-you are not looking at used to be invisible), with the qualification the
-matrix marks. The rows that still carry a version are measured the same
-way.
 Rationale for each, and for the
 Pylance features deliberately *not* planned, is in
 [`docs/design/tasks/024-deferred-review-findings.md`](docs/design/tasks/024-deferred-review-findings.md)
@@ -170,26 +133,11 @@ Anyone changing this project should also read
 documents — including the pages under `site/` — a given kind of change
 makes stale, and which of those pairs a test already checks.
 
-The unknown-method rows above fire only on a receiver whose whole
-ancestry is known — a workspace class, an Active Record model, or, since
-0.3.0, a class inheriting from a gem, because the Runtime Agent reports
-what the running application's own classes define. That third case
-(`ApplicationController`, and so most controllers and jobs) was silent
-through 0.2.18, deliberately: reporting there would have meant
-guessing. Indexing what the gems actually define is what lifted that, and
-it shipped in 0.3.0: the running application's own class list is what
-makes such a receiver knowable, so the call *is* reported now, and the
-row above no longer carries 0.3.0.
-
-The inverse case — a workspace file that *reopens* a gem class, which
-looks identical to one that defines it — was a false positive through
-0.1.6, and is fixed as of 0.1.7. `test/test_helper.rb`'s
-`class ActiveSupport::TestCase` is the one every Rails application has.
-The Runtime Agent is asked where the class really comes from, so the
-static chain's claim to be complete is checked rather than trusted
-([024.R5](docs/design/tasks/024-deferred-review-findings.md)). Without a
-Runtime Agent — an untrusted workspace, or no Rails app — there is
-nothing to ask, and the old reading stands.
+An unknown method is reported only where everything the receiver could
+answer has been read: your own classes, Ruby's core, and the source of the
+gems the project uses. For a model, a controller, a job or a mailer the
+running application is asked as well, because Rails adds methods to those as
+it boots. Where any of that is missing, nothing is said.
 
 An undefined *variable* is not a separate row. In Ruby a bare identifier
 that is not a local variable parses as a call on self, so a typo'd
@@ -204,12 +152,6 @@ and outside a Rails app there is nothing for it to report. The two
 `@ivar` rows are dashed for a different reason — they are scoped to ERB
 views reached by Rails' controller/view convention, which a plain Ruby
 project does not have. Either way, absent by design, not broken.
-
-One dashed row used to be worse than absent: with no routes loaded,
-every `*_path`/`*_url` call was reported as a missing route rather than
-left alone. 0.2.0 fixed it — the check now waits for a route table to
-actually arrive, rather than reading an empty one as an answer
-([024.24](docs/KNOWN_LIMITATIONS.md#reports-that-are-wrong-today)).
 
 The ⚠️ column for plain Ruby is not a guess that it fails. Most of it
 almost certainly works today. It carries 1.0.0 because guaranteeing it —

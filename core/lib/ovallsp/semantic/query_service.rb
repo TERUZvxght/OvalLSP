@@ -113,7 +113,12 @@ module Ovallsp
       # it, so the enumeration that offers a member is the one that counts
       # it and nothing is left to agree with anything.
       def members_of(receiver_type, prefix: "", context: {})
-        per_branch = receiver_members(receiver_type).map { |branch| [branch, branch_members(branch, prefix, context)] }
+        # Each `Relation[T]` is asked for as the class it is, and `T` for
+        # what a query of it answers besides.
+        records = record_types(receiver_type)
+        per_branch = receiver_members(receiver_type).each_with_index.map do |branch, at|
+          [branch, branch_members(branch, prefix, context, records[at])]
+        end
 
         merge_branches(per_branch)
           .sort_by { |m| [m.conditional ? 1 : 0, ORIGIN_AUTHORITY.fetch(m.origin, 9), m.name] }
@@ -141,6 +146,10 @@ module Ovallsp
       # authority, not by branch, and each of them already asks per
       # nominal.
       def definitions_of(receiver_type, method_name, context: {})
+        queried = query_twin(receiver_type, method_name)
+        found = queried ? definitions_of(queried, method_name, context: context) : []
+        return found unless found.empty?
+
         source = receiver_members(receiver_type).flat_map do |branch|
           @method_resolver ? @method_resolver.resolve(receiver_type: branch, name: method_name, context: context) : []
         end
@@ -166,7 +175,10 @@ module Ovallsp
         signature_locations = signature_definition_locations(receiver_type, method_name, context)
         return signature_locations unless signature_locations.empty?
 
-        model_definition_locations(receiver_type, method_name)
+        found = model_definition_locations(receiver_type, method_name)
+        return found unless found.empty?
+
+        record_types(receiver_type).compact.flat_map { |record| definitions_of(Types.class_object(record), method_name, context: context) }
       end
 
       # Overload label/parameter info for `receiver_type#method_name`,
@@ -176,6 +188,10 @@ module Ovallsp
       # helper signatures itself, since routes have no Types receiver at
       # all.
       def signatures_of(receiver_type, method_name, context: {})
+        queried = query_twin(receiver_type, method_name)
+        found = queried ? signatures_of(queried, method_name, context: context) : []
+        return found unless found.empty?
+
         if receiver_type.is_a?(Types::Union)
           return receiver_type.members.flat_map do |member|
             member == Types::NIL ? [] : signatures_of(member, method_name, context: context)
@@ -200,9 +216,12 @@ module Ovallsp
         # filter, so for every name but `new` the two make the identical
         # call. `new` is where they differed, and it is a rule rather
         # than a band -- see `#constructor_call?`.
-        rbs_own_signatures(receiver_type, method_name, context) ||
-          source_signatures(receiver_type, method_name, context) ||
-          ancestor_signatures(receiver_type, method_name, context)
+        found = rbs_own_signatures(receiver_type, method_name, context) ||
+                source_signatures(receiver_type, method_name, context) ||
+                ancestor_signatures(receiver_type, method_name, context)
+        return found if found && !found.empty?
+
+        record_types(receiver_type).compact.flat_map { |record| signatures_of(Types.class_object(record), method_name, context: context) }
       end
 
       # A minimal evidence trail for `type_at`'s result: what the type
@@ -233,22 +252,50 @@ module Ovallsp
       # first to produce a name keeps it, which is all the `||=` in each
       # of them does. That is what makes a source declaration outrank a
       # column and a column outrank RBS.
-      #
-      # **`MethodResolver#complete` caps its answer, so the cap is now per
-      # branch** rather than over the flattened receiver. That is the one
-      # way this is weaker than the pass it replaces, and it errs the
-      # cheap way round: truncation only ever removes a name from a
-      # branch, so it can only move a label *toward* conditional, never
-      # into the every-branch band on a receiver that would raise. The
-      # list still offers the name either way.
-      def branch_members(branch, prefix, context)
+      def branch_members(branch, prefix, context, record = nil)
         receiver = branch_receiver(branch)
         candidates = {}
+        add_query_members(candidates, record, prefix, context) if record
         add_source_members(candidates, receiver, prefix, context)
         add_model_members(candidates, receiver, prefix)
         add_active_record_api_members(candidates, receiver, prefix)
         add_signature_members(candidates, receiver, prefix, context)
         candidates
+      end
+
+      QUERIES = %w[Relation CollectionProxy].freeze
+
+      # `Post.where` is `Post.all.where`: Active Record hands a model's query
+      # methods to a query, which is where they are written and documented.
+      # nil for anything else, and for a name the project defines itself.
+      def query_twin(receiver_type, name)
+        return nil unless Types.class_object?(receiver_type) && Models::ActiveRecordApi::QUERY.include?(name) && name != "new"
+
+        record, = Types.class_object_lookup(receiver_type)
+        return nil unless record.is_a?(Types::Nominal) && @model_registry&.known_model?(record.name)
+
+        own = @method_resolver&.resolve(receiver_type: receiver_type, name: name, context: {})&.min_by(&:lookup_rank)
+        return nil if own&.declarations&.any? { |uri, _| !@workspace_index&.library?(uri) }
+
+        Types::Generic.new(name: "Relation", type_arg: record)
+      end
+
+      # The model each branch is a query of, nil for a branch that is not.
+      def record_types(type)
+        (type.is_a?(Types::Union) ? type.members : [type]).map do |branch|
+          Types.base_nominal(branch.type_arg) if branch.is_a?(Types::Generic) && QUERIES.include?(branch.name)
+        end
+      end
+
+      # A query answers its model's scopes and class methods.
+      def add_query_members(candidates, record, prefix, context)
+        add_source_members(candidates, Types.class_object(record), prefix, context.merge(workspace_only: true))
+        Models::ActiveRecordApi::RELATION.each do |name|
+          next unless name.start_with?(prefix)
+
+          bare = Models::ActiveRecordApi::NO_ARGUMENTS.include?(name)
+          add_api_member(candidates, name, bare ? [] : :unknown_arity)
+        end
       end
 
       # The receiver a branch is enumerated as -- itself, except `nil`.
@@ -351,7 +398,7 @@ module Ovallsp
           candidates[result[:name]] ||= Member.new(
             name: result[:name], origin: :source,
             visibility: nil, detail: nil,
-            parameters: result[:parameters] || []
+            parameters: result[:parameters]
           )
         end
       end
@@ -387,11 +434,18 @@ module Ovallsp
         names.uniq.each do |name|
           next unless name.start_with?(prefix)
 
-          candidates[name] ||= Member.new(
-            name: name, origin: :model_api, visibility: nil, detail: nil,
-            parameters: takes_arguments&.include?(name) ? :unknown_arity : []
-          )
+          add_api_member(candidates, name, takes_arguments&.include?(name) ? :unknown_arity : [])
         end
+      end
+
+      # A gem's index may know the name alone; whether it takes arguments is
+      # known here.
+      def add_api_member(candidates, name, parameters)
+        held = candidates[name]
+        return if held&.parameters
+
+        candidates[name] = held&.with(parameters: parameters) ||
+                           Member.new(name: name, origin: :model_api, visibility: nil, detail: nil, parameters: parameters)
       end
 
       OFFERABLE_PARAMETER_KINDS = %i[required optional keyword keyword_optional].freeze
@@ -564,7 +618,7 @@ module Ovallsp
           # Company` and `class Admin::Company` are two different keys for
           # one class and an `owner: nil` guess only ever matches the
           # second (0.1.12, the same move as `Server#find_controller_uri`).
-          @workspace_index.class_declarations(nominal.name).first
+          @model_registry.member_location(nominal.name, method_name) || @workspace_index.class_declarations(nominal.name).first
         end
       end
 
@@ -615,7 +669,7 @@ module Ovallsp
         return nil unless @signatures
 
         rbs_own_chains(receiver_type, context).flat_map do |chain|
-          rbs_overloads(chain, method_name, direct: true)
+          rbs_overloads(chain, method_name, direct: true, held: held_types(receiver_type))
         end.tap { |result| return nil if result.empty? }
       end
 
@@ -649,7 +703,7 @@ module Ovallsp
         return [] unless @signatures
 
         rbs_lookup_chains(receiver_type, context).flat_map do |chain|
-          rbs_overloads(chain, method_name, direct: nil)
+          rbs_overloads(chain, method_name, direct: nil, held: held_types(receiver_type))
         end
       end
 
@@ -660,7 +714,7 @@ module Ovallsp
       # whole reply, and collecting the rest would offer a choice the
       # call does not have. `Object` and `Kernel` are both in every
       # chain and both answer for `puts`.
-      def rbs_overloads(chain, method_name, direct:)
+      def rbs_overloads(chain, method_name, direct:, held: {})
         chain.each do |owner, singleton|
           sm = rbs_method(owner, singleton, method_name)
           next unless sm
@@ -669,7 +723,7 @@ module Ovallsp
           # Two RBS overloads can spell the same part list -- `upcase` has
           # two that both read `(Symbol, Symbol) -> String` -- and an
           # editor showing the same line twice is showing noise.
-          return sm.overloads.map { |o| rbs_signature(method_name, o) }.uniq { |signature| signature[:label] }
+          return sm.overloads.map { |o| rbs_signature(method_name, o, held) }.uniq { |signature| signature[:label] }
         end
         []
       end
@@ -881,46 +935,51 @@ module Ovallsp
       # rather than the substring: two positionals of the same type spell
       # the same string, and a client matching by substring highlights the
       # first of them for both.
-      def rbs_signature(method_name, overload)
-        parts = rbs_signature_parts(overload)
+      def rbs_signature(method_name, overload, held)
+        name = ->(written) { held.reduce(written) { |text, (variable, type)| text.gsub(/\b#{variable}\b/, type) } }
         label = +"#{method_name}("
-        parameters = parts.map do |part|
+        parameters = rbs_signature_parts(overload).map.with_index do |part, index|
+          label << ", " if index.positive?
           start = label.length
-          label << part
-          offsets = [start, label.length]
-          label << ", "
-          { label: offsets }
+          label << name.call(part)
+          { label: [start, label.length] }
         end
-        label.delete_suffix!(", ") unless parts.empty?
         # `#return_label`, not `#return_type` (`024.42`). The converted
         # type maps `self`, `void` and `untyped` all to `Unknown`, which
         # is right for the model and wrong for prose a person reads --
         # `push(...) -> Unknown` where RBS wrote `-> self`.
-        { label: "#{label})#{rbs_block_suffix(overload)} -> #{overload.return_label}", parameters: parameters }
+        { label: "#{label})#{name.call(rbs_block_suffix(overload))} -> #{name.call(overload.return_label)}", parameters: parameters }
+      end
+
+      # What a container holds, by the name its signatures give it: an
+      # `Array[Integer]`'s `Elem` is Integer.
+      def held_types(receiver_type)
+        generic = receiver_type
+        return {} unless generic.is_a?(Types::Generic) && !Types.class_object?(generic) && !Types.uncertain?(generic)
+
+        @signatures.type_parameters(qualify(generic.name)).reverse.zip(generic.type_args.reverse)
+                   .filter_map { |name, type| [name, Types.display(type)] if type }.to_h
       end
 
       def rbs_signature_parts(overload)
+        return overload.written_parameters if overload.written_parameters
+
+        # What takes anything (`(?)`), and a Sorbet signature.
         parts = overload.required_positionals.map(&:to_s) +
                 overload.optional_positionals.map { |t| "?#{t}" } +
                 overload.trailing_positionals.map(&:to_s)
         parts.concat(overload.required_keywords.keys.map { |name| "#{name}:" })
         parts.concat(overload.optional_keywords.keys.map { |name| "?#{name}:" })
-        # One marker for either rest slot: the label says the call accepts
-        # more than it names, and which slot that came from is not
-        # something a reader of the label can act on.
         parts << "..." if overload.rest_positional || overload.rest_keyword
         parts
       end
 
       # The block, written where a caller writes it: after the closing
-      # parenthesis, not as an argument. Dropped entirely until 0.2.1, so
-      # `each` and `map` -- whose whole point is the block -- read as
-      # taking nothing at all.
+      # parenthesis, not as an argument.
       def rbs_block_suffix(overload)
         return "" unless overload.block_type || overload.block_required
 
-        parameters = overload.block_type.to_s[/\A\((.*?)\)/, 1].to_s
-        body = parameters.empty? ? "..." : "|#{parameters}| ..."
+        body = overload.written_block || "..."
         overload.block_required ? " { #{body} }" : " [{ #{body} }]"
       end
 
@@ -955,6 +1014,7 @@ module Ovallsp
           # distinction, and unwrapping it asked a class object for its
           # instance members.
           Types.class_object?(type) ? [type] : [Types::Nominal.new(name: type.name)]
+        when Types::ProcType then [Types.core("Proc")]
         else [type]
         end
       end

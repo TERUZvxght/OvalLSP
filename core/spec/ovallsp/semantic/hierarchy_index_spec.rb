@@ -215,7 +215,7 @@ RSpec.describe Ovallsp::Semantic::HierarchyIndex do
     it "reflects a signature environment that reloaded under it" do
       workspace = Ovallsp::WorkspaceIndex.new
       signatures = instance_double(Ovallsp::Signatures::Environment)
-      allow(signatures).to receive(:declares?).and_return(false)
+      allow(signatures).to receive_messages(declares?: false, ancestors: [])
       gems = Ovallsp::Semantic::GemIndex.from_agent(
         { gems: { "ar-1.0.0": { classes: [
           { name: "ActiveRecord::Relation",
@@ -253,7 +253,7 @@ RSpec.describe Ovallsp::Semantic::HierarchyIndex do
       # without one, so a fixture that omits it never reaches the input
       # this example is about.
       signatures = instance_double(Ovallsp::Signatures::Environment)
-      allow(signatures).to receive(:declares?).and_return(false)
+      allow(signatures).to receive_messages(declares?: false, ancestors: [])
       index = described_class.new(workspace_index: workspace, signatures: signatures)
       summary = summarize("class Widget < Relation\nend\n", "file:///a.rb")
       workspace.replace_file(summary)

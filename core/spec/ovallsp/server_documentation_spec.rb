@@ -183,24 +183,44 @@ RSpec.describe "Ovallsp::Server documentation in hover and completion (0.2.0)" d
     end
   end
 
-  # `completion_resolve_data` travels to the editor and back on every item
-  # in the list, so what it carries is a wire format. A receiver whose
-  # type is one of the engine's internal generics (`ClassOf`, `Relation`,
-  # `CollectionProxy`) has no class name a later lookup could use, and
-  # sending its wrapper name would make the round trip resolve the wrong
-  # thing.
-  {
-    "a plain class" => [Ovallsp::Types::Nominal.new(name: "Widget"), "Widget"],
-    "an Array" => [Ovallsp::Types::Generic.new(name: "Array", type_arg: Ovallsp::Types::UNKNOWN), "Array"],
-    "the class object itself" => [Ovallsp::Types::Generic.new(name: "ClassOf", type_arg: Ovallsp::Types::UNKNOWN), nil],
-    "an Active Record relation" => [Ovallsp::Types::Generic.new(name: "Relation", type_arg: Ovallsp::Types::UNKNOWN), nil]
-  }.each do |description, (type, expected)|
-    it "carries #{description} as #{expected.inspect}" do
-      server = Ovallsp::Server.new(input: StringIO.new(""), output: output, logger: logger)
+  # What is shown for the item the user is looking at, whatever kind of
+  # receiver the list was for.
+  describe "the item being looked at" do
+    let(:server) { Ovallsp::Server.new(input: StringIO.new(""), output: output, logger: logger) }
 
-      data = server.send(:completion_resolve_data, type, "charge")
+    def resolved(source, label)
+      server.send(:handle_did_open, textDocument: { uri: "file:///post.rb", version: 1, languageId: "ruby", text: <<~RUBY })
+        # An entry.
+        class Post < ApplicationRecord
+          # The newest first.
+          def self.latest(count) = where(id: count)
+          scope :hot, -> { where(id: 1) }
+          # Shouts.
+          def shout = "x"
+          def run
+            sho
+          end
+        end
+      RUBY
+      server.send(:handle_did_open, textDocument: { uri: "file:///use.rb", version: 1, languageId: "ruby", text: source })
+      item = server.send(:completion_result, textDocument: { uri: "file:///use.rb" }, position: { line: 0, character: source.length })
+                   .fetch(:items).find { |found| found[:label] == label }
+      server.send(:completion_resolve_result, JSON.parse(JSON.generate(item), symbolize_names: true))
+    end
 
-      expect(data&.fetch(:receiver)).to eq(expected)
+    it "is described for a class method, and for one on a relation" do
+      expect(resolved("Post.lat", "latest")).to include(detail: a_string_starting_with("latest(count)"), documentation: include(value: "The newest first."))
+      expect(resolved("Post.hot.lat", "latest")).to include(documentation: include(value: "The newest first."))
+    end
+
+    it "is described for a constant" do
+      expect(resolved("Po", "Post")).to include(detail: "class Post < ApplicationRecord", documentation: include(value: "An entry."))
+    end
+
+    it "is described for a call with no receiver, and one of Ruby's own" do
+      expect(resolved("class Post; def go = sho", "shout")).to include(detail: "shout()", documentation: include(value: "Shouts."))
+      expect(resolved("pri", "print")[:documentation][:value]).to include("Writes the given objects")
+      expect(resolved("[1].fir", "first")[:detail]).to start_with("first() -> ")
     end
   end
 

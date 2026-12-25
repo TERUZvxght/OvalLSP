@@ -93,15 +93,11 @@ RSpec.describe "an argument-type report about a bare name in a namespace" do
           .select { |finding| finding.code == "argument-type" }.map(&:message)
   end
 
-  # **The defect, reproduced.** Pending deliberately: the engine's answer
-  # is correct for the workspace it can see, and making it decline needs
-  # constant resolution to respect `Module.nesting` for a bare name.
-  # `024.19`, open at 0.4.0. The reason recorded here was `024.R7`, which
-  # shipped in 0.3.0 and did not answer this.
-  it "does not judge it against a same-named class from another namespace" do
-    pending("correct for the workspace it can see; needs Module.nesting respected for a bare name — 024.19")
-
-    expect(findings({ "w.rb" => TOP_LEVEL_WIDGET, "s.rb" => BARE_CALL }, "s.rb")).to be_empty
+  # `Vendor::Gadgets` has no `Widget` of its own anywhere, so the one Ruby
+  # finds from inside it is the top-level one.
+  it "judges it by the class Ruby would find" do
+    expect(findings({ "w.rb" => TOP_LEVEL_WIDGET, "s.rb" => BARE_CALL }, "s.rb"))
+      .to eq(["`make` expects Integer here, but String is given"])
   end
 
   # The first fixture that said "does not reproduce": with the nested

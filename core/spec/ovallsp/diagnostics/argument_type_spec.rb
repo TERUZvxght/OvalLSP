@@ -185,28 +185,32 @@ RSpec.describe "Ovallsp::Diagnostics::Engine argument type checking (0.2.0)" do
     end
   end
 
-  # Enumerating operators cannot be finished: `<=>`, `==`, `..`, `&&`,
-  # `!` and a dozen others all put a different node at the argument's end
-  # offset. `"a" <=> "b"` is an Integer and was reported as a String.
+  # What the expression evaluates to, whatever node its text ends in.
   {
-    "a comparison" => 'Widget.new.label("a" <=> "b")',
-    "a range" => "Widget.new.label(1..5)",
+    "a comparison" => ['Widget.new.label("a" <=> "b")', "Integer"],
+    "a range" => ["Widget.new.label(1..5)", "Range"],
+    "a conjunction" => ["Widget.new.label(1 && 2)", "Integer"],
+    "a shift" => ["Widget.new.label([] << 1)", "Array"]
+  }.each do |description, (call, given)|
+    it "reports the value of #{description}" do
+      expect(findings(call).map { |finding| finding.evidence[:actual] }).to eq([given])
+    end
+  end
+
+  # One of the values it may have is what the parameter takes.
+  {
     "a negation" => "Widget.new.label(!1)",
-    "a conjunction" => "Widget.new.label(1 && 2)",
     "a ternary" => 'Widget.new.label(1 > 2 ? "a" : 7)',
-    "a modifier unless" => 'Widget.new.label(("a" unless 1 > 2))',
-    "a shift" => "Widget.new.label([] << 1)"
+    "a modifier unless" => 'Widget.new.label(("a" unless 1 > 2))'
   }.each do |description, call|
     it "says nothing about #{description}" do
       expect(findings(call)).to be_empty
     end
   end
 
-  # A generic declared parameter is declined: `Array[T]` is not a plain
-  # class, and "an Integer cannot be an Array[T]" is a question this
-  # narrow version does not answer.
-  it "says nothing when the declared parameter type is generic" do
-    expect(findings("Widget.new.pick(1, 2)")).to be_empty
+  it "judges a generic parameter by its class" do
+    expect(findings("Widget.new.pick(1, 2)").map { |finding| finding.evidence[:expected] }).to eq(["Array"])
+    expect(findings("Widget.new.pick([1], 2)")).to be_empty
   end
 
   # An RBI-declared parameter type has no RBS ancestry to fall back on:
@@ -252,16 +256,11 @@ RSpec.describe "Ovallsp::Diagnostics::Engine argument type checking (0.2.0)" do
     end
   end
 
-  # An operator call's receiver is recorded one character inside itself,
-  # and when the receiver ends in `)` that offset belongs to its own last
-  # argument -- so `(a - b) > 0` resolved `>`'s receiver to whatever `b`
-  # was. The check declines an operator *argument* already; the receiver
-  # needs the same care, and a method whose name is not an identifier is
-  # where the two meet.
-  it "says nothing about a call whose method name is an operator" do
+  it "judges an operator's operand like any argument" do
     index("class Widget\nend\n", uri: "file:///widget.rb")
 
-    expect(findings("(Widget.new) > 0\n")).to be_empty
+    expect(findings("(Widget.new) > 0\n").map { |finding| finding.evidence[:expected] }).to eq(["Widget"])
+    expect(findings("(Widget.new) > Widget.new\n")).to be_empty
   end
 
   # Inside a block whose receiver is not a generic, `infer_at` answers
@@ -385,37 +384,32 @@ RSpec.describe "Ovallsp::Diagnostics::Engine argument type checking (0.2.0)" do
     expect(findings(%(args = ["large"]\nWidget.new.resize(*args)\n))).to be_empty
   end
 
-  # An overloaded signature means several declared parameter lists, and an
-  # argument that cannot match one may be exactly right for another.
-  # Choosing between them is the guessing this check refuses to do.
-  it "says nothing for a method with more than one declared overload" do
-    expect(findings(%(Widget.new.slice(:neither)\n))).to be_empty
+  # An overload is ruled out by one argument it cannot take; the call is
+  # wrong once every one of them is.
+  it "reports an argument none of a method's overloads takes" do
+    expect(findings(%(Widget.new.slice([])\n)).map(&:message))
+      .to eq(["`slice` expects Integer or String here, but Array is given"])
+    expect(findings(%(Widget.new.slice(1)\nWidget.new.slice("a")\n))).to be_empty
   end
 
-  # A union parameter is a stated type, but "cannot be any member of this
-  # union" is a different question from "is not this class", and the
-  # narrow version of the check does not answer it.
-  it "says nothing when the declared parameter type is a union" do
-    expect(findings("Widget.new.either(:neither)\n")).to be_empty
+  it "reports an argument that is no member of a declared union" do
+    expect(findings("Widget.new.either([])\n").map(&:message))
+      .to eq(["`either` expects Integer | String here, but Array is given"])
+    expect(findings("Widget.new.either(1)\nWidget.new.either('a')\n")).to be_empty
   end
 
   # RBS's `int` is not the class Integer -- it means "anything that
-  # responds to #to_int". An object of an entirely unrelated class can
-  # satisfy it, so reporting against it is a false positive by
-  # construction. Ruby constants are capitalised; RBS's built-in aliases
-  # are not, which is what tells the two apart.
-  it "says nothing for an RBS alias like `int`, which is not a class" do
-    expect(findings(%(Widget.new.anything("large")\n))).to be_empty
+  # responds to #to_int", which a String does not and a Float does.
+  it "asks of an RBS alias like `int` what it stands for" do
+    expect(findings(%(Widget.new.anything("large")\n)).map(&:message))
+      .to eq(["`anything` expects Integer here, but String is given"])
+    expect(findings(%(Widget.new.anything(1.5)\n))).to be_empty
   end
 
-  # A `*rest` parameter makes the declared positionals a prefix rather
-  # than a mapping, so argument N is no longer necessarily parameter N.
-  # Deliberately conservative: the arguments *before* the rest do line up,
-  # and this gives up on them too rather than reason about where the rest
-  # begins. The fixture passes an Integer where the leading parameter is
-  # declared String, so the silence is a choice and not an absence.
-  it "says nothing when the signature takes a rest parameter" do
-    expect(findings("Widget.new.many(1)\n")).to be_empty
+  it "judges what comes before a rest parameter, and what falls in it" do
+    expect(findings("Widget.new.many(1)\n").map { |finding| finding.evidence[:position] }).to eq([0])
+    expect(findings("Widget.new.many('a', 1, 'b')\n").map { |finding| finding.evidence[:position] }).to eq([2])
+    expect(findings("Widget.new.many('a', 1, 2)\n")).to be_empty
   end
 
   # A splat does not have to come last. A leading one shifts every
@@ -562,19 +556,13 @@ RSpec.describe "Ovallsp::Diagnostics::Engine argument type checking (0.2.0)" do
     expect(result.first.evidence).to include(expected: "Integer", actual: "String")
   end
 
-  # Too few arguments. They still bind to the required parameters in
-  # order -- Ruby fills those first -- so the ones that were passed are
-  # checkable, and `1` is not the `String` that `first` declares. The
-  # first version of this method dropped the whole call instead, on the
-  # stated grounds that a bad arity is the arity check's report to make.
-  # That is false for a method declared only in a signature:
-  # `argument_count_findings` reads *source* declarations, so nobody
-  # reports it and nobody checks the arguments either.
-  it "checks the arguments that were passed when the call passes too few" do
-    result = findings(%(Widget.new.pair(1)\n))
+  # Too few arguments is what is wrong with the call; which of them would
+  # have been the wrong type is a question for once it has enough.
+  it "reports the count when the call passes too few" do
+    document = index(%(Widget.new.pair(1)\n))
+    reported = engine.analyze(document: document, semantic_context: context, mode: :standard)
 
-    expect(result.size).to eq(1)
-    expect(result.first.evidence).to include(expected: "String", actual: "Integer", position: 0)
+    expect(reported.map(&:message)).to eq(["`pair` takes 2 arguments, but 1 given"])
   end
 
   # Too many is the other direction and genuinely unmappable: nothing
@@ -587,49 +575,6 @@ RSpec.describe "Ovallsp::Diagnostics::Engine argument type checking (0.2.0)" do
     result = findings(%(Widget.new.pair("a", 2, 3, 4)\n))
 
     expect(result).to be_empty
-  end
-
-  # The other half of the same argument, and the reason the rule is a
-  # parameter rather than the method's only behaviour. `rbs_resolves?`'s
-  # question is "does anything declare this at all", asked immediately
-  # before reporting `unknown-method`; a source declaration nearer than
-  # the RBS one means the method exists, so stopping there and answering
-  # "no" would report a method the workspace itself wrote.
-  #
-  # No end-to-end input distinguishes the two today -- the unknown-method
-  # check skips a call the resolver already resolved, and a source
-  # declaration is what the resolver resolves. Measured over Ruby's
-  # standard library plus activerecord and activesupport, 12,859 reports,
-  # the two settings produce byte-identical output. It is pinned here, at
-  # the level where the difference exists, rather than left to a corpus
-  # that cannot see it.
-  it "keeps walking past a source declaration when the question is whether anything declares the method" do
-    index("class Gadget\n  def inspect\n  end\nend\n", uri: "file:///gadget.rb")
-    candidate = Struct.new(:name, :singleton).new("inspect", false)
-
-    resolves = engine.send(:rbs_resolves?, candidate, Ovallsp::Types::Nominal.new(name: "::Gadget"), context)
-
-    expect(resolves).to be(true)
-  end
-
-  # `declared_signature_for` stops at the first ancestor that declares the
-  # method. It was an `any?` before it had to return the signature rather
-  # than a boolean, and turning it into a value lookup lost the
-  # short-circuit -- on a diagnostics path that runs per call.
-  it "stops asking the signature environment once an ancestor answers" do
-    index("class Widget\nend\n", uri: "file:///widget.rb")
-    asked = []
-    semantic_context = context
-    allow(semantic_context.signatures).to receive(:method_signatures).and_wrap_original do |original, symbol_id|
-      asked << symbol_id.owner
-      original.call(symbol_id)
-    end
-    candidate = Struct.new(:name, :singleton).new("resize", false)
-
-    engine.send(:declared_signature_for, Ovallsp::Types::Nominal.new(name: "::Widget"),
-                candidate, semantic_context)
-
-    expect(asked).to eq(["::Widget"])
   end
 
   # `024.20`. The argument-type check asks `infer_at(range[:end])`, and

@@ -27,11 +27,12 @@ require "tmpdir"
 # which is not reported. `024.129` records the same decline and the same
 # cost for the other core classes.
 RSpec.describe "an undefined-method report about an Object receiver" do
-  def reports(files, subject)
+  def reports(files, subject, library: :none)
     Dir.mktmpdir("object-receiver-") do |root|
       signatures = Ovallsp::Signatures::Environment.new.tap { |env| env.load(workspace_root: root) }
       workspace_index = Ovallsp::WorkspaceIndex.new
       stack = build_analysis_stack(workspace_index: workspace_index, signatures: signatures)
+      stack.method_resolver.library_state = library
       parser = Ovallsp::ParserService.new
       documents = {}
       files.each do |name, source|
@@ -71,6 +72,17 @@ RSpec.describe "an undefined-method report about an Object receiver" do
               "top.rb" => "gem \"redis\", \">= 4.0.1\"\n" }
 
     expect(reports(files, "top.rb")).to be_empty
+  end
+
+  # `Process::Tms#stime`, whose signature is missing from RBS:
+  #
+  #   $ ruby -e 'p Process.times.respond_to?(:stime)'
+  #   # => true
+  #   # ruby 3.4.10
+  it "says nothing about a method Ruby has that the signatures omit" do
+    files = { "top.rb" => "Process.times.stime\nProcess.times.stimee\n" }
+
+    expect(reports(files, "top.rb", library: :complete)).to eq(["Process::Tms has no method named `stimee`"])
   end
 
   # `include Foo` written at the top level is `main`'s, and it is real.

@@ -42,6 +42,11 @@ function readManifest(extensionRoot: string): PlatformManifest | undefined {
   }
 }
 
+/** The Ruby ("3.4") the bundled payload was built for, if there is one. */
+export function bundledRubyVersion(extensionRoot: string): string | undefined {
+  return readManifest(extensionRoot)?.rubyVersionMajorMinor;
+}
+
 export interface RubyIdentity {
   engine: string;
   version: string;
@@ -205,8 +210,14 @@ export function queryRubyConfigPaths(rubyCommand: string, cwd?: string): Promise
  * basic version query isn't something that should be treated as a match by
  * default.
  */
+// The oldest the Core's suite passes on, which Ruby 3.4.0 ships. Ruby 3.3
+// ships ones too old to read a file with, and they load without complaint.
+const MINIMUM_PRISM = '1.2';
+const MINIMUM_RBS = '3.8';
+
 /**
- * Whether this Ruby can `require` the two gems the Core actually needs.
+ * Whether this Ruby can `require` the two gems the Core actually needs, at
+ * a version it works with.
  *
  * Injectable for the same reason `queryRubyIdentity` is: a unit test must
  * not spawn a process.
@@ -217,7 +228,7 @@ export function probeRuntimeDependencies(rubyCommand: string, cwd?: string): Pro
   return new Promise((resolve) => {
     execFile(
       rubyCommand,
-      ['-e', "require 'prism'; require 'rbs'"],
+      ['-e', `gem 'prism', '>= ${MINIMUM_PRISM}'; gem 'rbs', '>= ${MINIMUM_RBS}'; require 'prism'; require 'rbs'`],
       { timeout: 15000, cwd: spawnCwd(rubyCommand, cwd) },
       (err) => resolve(!err)
     );
