@@ -25,6 +25,9 @@ module Ovallsp
       METHOD_NOT_FOUND = -32601
       INTERNAL_ERROR = -32603
 
+      # What the application's own files raise as they are loaded.
+      UNLOADABLE = [::StandardError, ::ScriptError].freeze
+
       def initialize(input:, output:, logger:, root: Dir.pwd)
         @reader = Ovallsp::IO::FramedReader.new(input)
         @writer = Ovallsp::IO::FramedWriter.new(output)
@@ -82,7 +85,7 @@ module Ovallsp
         end
 
         nil
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("error handling #{method.inspect}: #{e.class}: #{e.message}")
         respond_error(id, code: INTERNAL_ERROR, message: "internal error") if id
         nil
@@ -175,11 +178,9 @@ module Ovallsp
       # Zeitwerk (Rails >= 6 default) exposes `Rails.autoloaders.main`;
       # `Rails.application.eager_load!` is the version-spanning fallback
       # for the classic autoloader and for any additional autoload paths
-      # Zeitwerk's main loader doesn't own. Never lets a broken model file
-      # (a real syntax/load error somewhere under an autoload path) take
-      # the whole Agent down with it -- discovery/model-fetch just falls
-      # back to whatever was already loaded, same as any other
-      # ActiveRecord failure this Agent degrades around.
+      # Zeitwerk's main loader doesn't own. A file saved half-written must
+      # neither end this process -- a syntax error is not a StandardError
+      # -- nor hide the models after it.
       def eager_load_models!
         return unless rails_defined?
 
@@ -188,8 +189,22 @@ module Ovallsp
         elsif Rails.respond_to?(:application) && Rails.application.respond_to?(:eager_load!)
           Rails.application.eager_load!
         end
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("model eager load failed: #{e.class}: #{e.message}")
+        load_one_by_one
+      end
+
+      # Zeitwerk stops at the first file that does not load.
+      def load_one_by_one
+        loader = Rails.autoloaders.main if Rails.respond_to?(:autoloaders)
+        return unless loader.respond_to?(:cpath_expected_at) && loader.respond_to?(:dirs)
+
+        loader.dirs.flat_map { |dir| Dir.glob(File.join(dir, "**", "*.rb")).sort }.each do |file|
+          name = loader.cpath_expected_at(file)
+          ::Object.const_get(name) if name
+        rescue *UNLOADABLE => e
+          @logger.call("#{file} was not loaded: #{e.class}")
+        end
       end
 
       # docs/design/docs/05-protocol.md's agent/model. Associations never
@@ -909,7 +924,7 @@ module Ovallsp
 
         Rails.application.reload_routes!
         changed << "routes"
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("agent/reload (routes) failed: #{e.class}: #{e.message}")
         errors << { code: "RELOAD_FAILED", message: e.message, recoverable: true }
       end
@@ -927,7 +942,7 @@ module Ovallsp
         Rails.application.reloader.reload! if rails_defined? && Rails.application.respond_to?(:reloader)
         eager_load_models!
         changed << "models"
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("agent/reload (models) failed: #{e.class}: #{e.message}")
         errors << { code: "RELOAD_FAILED", message: e.message, recoverable: true }
       end

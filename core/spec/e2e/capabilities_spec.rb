@@ -2044,6 +2044,26 @@ end
       end
     end
 
+    it "W12: renames a keyword parameter with what its callers pass" do
+      with_file("app/models/keyword_rename_probe.rb", <<~RUBY) do |uri|
+        class KeywordRenameProbe
+          def initialize(tax:) = @tax = tax
+          def total(tax: 1) = tax * 2
+          def run(tax) = total(tax:)
+        end
+
+        class KeywordRenameProbeChild < KeywordRenameProbe
+          def total(tax:) = super(tax: tax)
+        end
+
+        KeywordRenameProbe.new(tax: 1).total(tax: 2)
+      RUBY
+        touched = @client.rename_edits(uri, 2, 12, "rate").values.flatten.map { |e| [e[:range][:start][:line], e[:newText]] }
+
+        expect(touched).to contain_exactly([2, "rate"], [2, "rate"], [3, "rate: tax"], [7, "rate"], [7, "rate"], [7, "rate"], [10, "rate"])
+      end
+    end
+
     it "W10: says why it will not rename what another macro declares" do
       with_file("app/models/delegate_rename_probe.rb", <<~RUBY) do |uri|
         class DelegateRenameProbe

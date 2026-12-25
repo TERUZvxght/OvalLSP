@@ -404,12 +404,21 @@ module Ovallsp
         results = overloads.map do |overload|
           bound = bind_arguments(overload, call, bindings)
           if call.block && overload.block_type
-            answer ||= call.block.call(overload.block_type.parameters.map { |type| resolved(type, bound) })
+            answer ||= call.block.call(overload.block_type.parameters.map { |type| opened(signature, resolved(type, bound)) })
             bound = @compatibility.unify(overload.block_type.return_type, answer, bound)
           end
-          resolved(overload.return_type, bound)
+          opened(signature, resolved(overload.return_type, bound))
         end
         combine(results.uniq, call)
+      end
+
+      # `open(path)` is a File, and the signature says only IO. What
+      # `open("| command")` answers is an IO, and a File has all of those
+      # methods.
+      def opened(signature, type)
+        return type unless signature.symbol_id.name == "open" && %w[Object Kernel].include?(bare(signature.symbol_id.owner))
+
+        Types.join((type.is_a?(Types::Union) ? type.members : [type]).map { |member| member == Types.core("IO") ? Types.core("File") : member })
       end
 
       def self_bindings(receiver)

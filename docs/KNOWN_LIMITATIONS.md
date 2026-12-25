@@ -62,8 +62,10 @@ Rename refuses, and changes nothing, where it cannot make the whole change:
 - **A method that a macro other than `attr_*` or `scope` declares**, such as
   `enum` or `delegate`. The symbol there means more than the method's name:
   `delegate :name, to: :owner` also says which method of the owner is called.
-- **A keyword parameter.** Its name is what every caller writes.
-- **A local that a pattern also binds**, as in `in [_a, 1]`.
+- **A keyword parameter of a block.** Its name is what the callers of the block
+  write, and they cannot be told.
+- **A local whose name begins with an underscore and that a pattern binds**, as in
+  `in [_a, _a]`: only such a name may be bound twice.
 - **A name Ruby or an installed gem calls**, such as `initialize` or `to_s`.
 
 A call on something whose type is not known may be of the renamed method or of
@@ -77,10 +79,11 @@ Rails application, which has loaded most of them already.
 
 ## Speed on large files and projects
 
-Every edit analyses the whole file again. In a file of a few hundred lines this
-is not noticeable; in one of 5,000 lines, a completion takes around half a
-second. An analysis that has started is not interrupted by the next
-request. <!-- documents: 024.45 -->
+Every edit reads the whole file again. In a file of a few hundred lines this is
+not noticeable. In one of 5,000 lines, the first completion takes around half a
+second and later ones a tenth to a quarter, and its diagnostics follow an edit by
+a quarter to half a second. An analysis that has started is not interrupted by
+the next request. <!-- documents: 024.45 -->
 
 Symbol search over the workspace waits for an index update that is under way,
 and a query of one letter looks at every symbol. <!-- documents: 024.137 -->

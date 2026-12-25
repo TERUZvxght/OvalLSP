@@ -451,7 +451,7 @@
 
 - why: "024.241's candidate-first branch -- the half that keeps one reader of the cursor from being a wholesale decline, since a call site has a reference candidate and no declaration of its own."
   file: core/lib/ovallsp/server.rb
-  from: "      candidate = summary.reference_candidates.find { |c| position_within?(c.location, position) }\n"
+  from: "      candidate = summary.reference_candidates.select { |c| position_within?(c.location, position) }\n                         .partition { |c| c.kind != :keyword }.flatten.first\n"
   to: "      candidate = nil\n"
   spec: spec/ovallsp/server_references_spec.rb
   example: "still answers both call sites with the caret on a call site"
@@ -611,16 +611,16 @@
   to: "        declined = false\n"
   spec: spec/ovallsp/parser_scope_frames_spec.rb
   example: "declines an underscore-prefixed target, which a pattern may repeat"
-- why: "Declining a value-omitted shorthand's pattern binding -- the range Prism reports for it is the hash key's and is spelled without the colon, so the range comparison passes it and Rename rewrites a pattern's key."
+- why: "The colon of a value-omitted shorthand's pattern binding -- Prism's range leaves it out, and what the edit puts after the key would be written before it."
   file: core/lib/ovallsp/parser_service.rb
-  from: "        return if value.is_a?(Prism::LocalVariableTargetNode)\n\n"
-  to: ""
+  from: "value.location.copy(length: value.location.length + 1)"
+  to: "value.location"
   spec: spec/ovallsp/parser_scope_frames_spec.rb
-  example: "declines a hash pattern's shorthand binding, whose range is the pattern's key too"
+  example: "keeps the key of a hash pattern's shorthand"
 - why: "The read half of a value-omitted shorthand reaching `record_reference` -- declining it the way the target is declined leaves `{a:}` and `f(a:)` unrecorded, so a rename leaves them written as they were and the file stops running."
   file: core/lib/ovallsp/parser_service.rb
-  from: "        return if value.is_a?(Prism::LocalVariableTargetNode)\n"
-  to: "        return if value.is_a?(Prism::LocalVariableTargetNode) || value.is_a?(Prism::LocalVariableReadNode)\n"
+  from: "        unless target || value.is_a?(Prism::LocalVariableReadNode)\n"
+  to: "        unless target\n"
   spec: spec/ovallsp/parser_scope_frames_spec.rb
   example: "records the same shorthand written as a hash literal's value"
 - why: "Recording LocalVariableOperatorWriteNode -- leaving `n += 1` behind after renaming `n` writes a file that does not run."
@@ -686,8 +686,8 @@
   example: "records one flagged site per shorthand, and leaves the ordinary sites alone"
 - why: "the flag that says this range is a `key:` token rather than an identifier -- without it a rewrite substitutes over the colon, and the hash literal stops parsing."
   file: core/lib/ovallsp/parser_service.rb
-  from: "                         scope_id: frame.id, owner: frame.owner, implicit_hash_value: true,\n"
-  to: "                         scope_id: frame.id, owner: frame.owner, implicit_hash_value: false,\n"
+  from: "                         scope_id: frame.id, owner: frame.owner, implicit_hash_value: true, write: target)\n"
+  to: "                         scope_id: frame.id, owner: frame.owner, implicit_hash_value: false, write: target)\n"
   spec: spec/ovallsp/parser_service_spec.rb
   example: "records one flagged site per shorthand, and leaves the ordinary sites alone"
 
@@ -1694,3 +1694,45 @@
   to: "spelled_with(member)"
   spec: spec/ovallsp/rename/planner_spec.rb
   example: "renames both ends, from either"
+- why: "A keyword parameter is a variable and what callers write; changing the one alone raises at every call."
+  file: core/lib/ovallsp/rename/family.rb
+  from: "        when :local_variable then keyword_of(member)\n"
+  to: ""
+  spec: spec/ovallsp/server_rename_together_spec.rb
+  example: "finds a keyword parameter in its method and in the calls, and says which calls it left"
+- why: "What an answer that was cut short leaned on -- it is not kept, so nothing else knows that a change to one of those has to be asked about again."
+  file: core/lib/ovallsp/inference/call.rb
+  from: "        @dependencies.merge(summary.dependencies) unless summary.status == :complete\n"
+  to: ""
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "answers again after a method reached only through a recursion changes"
+- why: "What a method leaned on when read with one call's arguments -- the parameter's type is known only there, and so is the method called on it."
+  file: core/lib/ovallsp/semantic/method_analyzer.rb
+  from: "        trail.dependencies.merge(inner.dependencies) if inner\n"
+  to: ""
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "answers again after a method it calls on what it was given changes"
+- why: "Asking everything again when a method starts to name a variable -- nobody leaned on that method before it did."
+  file: core/lib/ovallsp/server.rb
+  from: " if reshaped || members_named(earlier - later) != members_named(later - earlier)"
+  to: " if reshaped"
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "answers again after a variable another method starts to assign changes"
+- why: "Leaning on a method that only reads a variable -- it is where an assignment may be written next."
+  file: core/lib/ovallsp/inference/member_variables.rb
+  from: "          next @trail.dependencies << symbol_id unless assigns\n"
+  to: "          next unless assigns\n"
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "answers again after a comparison that becomes an assignment changes"
+- why: "A line above a method is not a change to what it answers."
+  file: core/lib/ovallsp/server.rb
+  from: "side.to_set { |found| [found.symbol_id, found.body_source] }"
+  to: "side.to_set { |found| [found.symbol_id, found.body_source, found.location] }"
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "asks nothing again but what leaned on the method that changed"
+- why: "One of two files that say the same thing going, and taking the other's word with it."
+  file: core/lib/ovallsp/semantic/hierarchy_index.rb
+  from: "        bucket.delete_at(at) if at\n"
+  to: "        bucket.delete(fact) if at\n"
+  spec: spec/ovallsp/semantic/hierarchy_index_spec.rb
+  example: "keeps what another file still says when one of them stops saying it"

@@ -235,7 +235,8 @@ settle. Everything it declines is listed under the non-goals below.
 | W11 | Renames a class that is found by its file's name, under `app/` | its file is renamed with it, and the directory of what it holds | PASS |
 | W5 | Opens the call hierarchy on a workspace method | its callers, across files, each with the range of the call inside the calling method | PASS |
 | W6 | Expands the outgoing side | the methods that method calls, each with the range of the call | PASS |
-| W7 | Renames a local that a method or block parameter declares | the declaration is rewritten with the uses — leaving it behind hands back a method that raises `NameError`, or one that silently answers something else where the body assigns before it reads. A *keyword* parameter is refused instead: its name is the method's interface, and rewriting it renames the keyword every caller passes (024.273) | PASS |
+| W7 | Renames a local that a method or block parameter declares | the declaration is rewritten with the uses | PASS |
+| W12 | Renames a method's keyword parameter, where it is declared, used or passed | the parameter, its uses in the method, what callers write (`total(tax: 1)`, `new(tax: 1)`, `super(tax: 1)`, `total(tax:)`) and the overrides that take it change together | PASS |
 | W8 | Opens the type hierarchy on a class | what it is built from, and what is built from it, one step at a time | PASS |
 | W9 | Asks for the calls out of a method that uses `super`, `send(:name)`, `map(&:name)` or `Foo.new` | the methods those reach are listed with the ones called by name | PASS |
 

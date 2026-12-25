@@ -1105,6 +1105,23 @@ shipped as a patch.
 **Retargeted to 0.4.1.** ROADMAP.md and Task 036 phase 0.4.1 for re-analysis latency on large files.
 
 **Retargeted to 1.0.0.** 0.4.1 partial improvement: Engine checks share an analysis-local parse/receiver memo; WorkspaceIndex and HierarchyIndex retain memos on replacements with unchanged relevant inputs. SymbolId construction, file-level analysis and synchronous dispatch remain. Cooperative cancellation and the starvation rule were not implemented. The relayed hover observation is not an edit-to-publish p95; the 300ms target is unverified and remains open toward 1.0.0. Task 065 records the bounded parse-count reproduction and measurement limits.
+### Re-measured for 0.5.0
+
+One warm re-analysis after an edit inside a method, through the Server, on
+the same three files:
+
+| file | lines | parse and index | diagnostics |
+|---|---|---|---|
+| `uri/generic.rb` | 1,592 | 0.03 s | 0.15 s |
+| `net/http.rb` | 2,574 | 0.05 s | 0.33 s |
+| `rubygems/specification.rb` | 2,666 | 0.08 s | 0.54 s |
+
+An edit now keeps what is known of the methods it did not touch, and a
+method whose answer is cut short wherever it is reached from is asked about
+once on its own and kept. What keeps this open: two of the three are over
+300 ms, the first analysis of a file is two to three times these, and one
+that has started is not interrupted.
+
 ## 024.62 Two per-file stores are separated by nothing but their payload
 
 ```yaml

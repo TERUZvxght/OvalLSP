@@ -727,6 +727,31 @@ RSpec.describe "Ovallsp::Server Rails file-change invalidation" do
     expect(calls.pop(timeout: 2)).to eq(:restarted)
   end
 
+  # A half-written file saved while the application was starting. What the
+  # failed start printed names it.
+  {
+    "the file that stopped it is saved" => ["/workspace/lib/half.rb", :static_only, true],
+    "a file that had nothing to do with it is saved" => ["/workspace/lib/other.rb", :static_only, false],
+    "that file is saved with the application running" => ["/workspace/lib/half.rb", :ready, false]
+  }.each do |what, (path, state, starts)|
+    it "#{starts ? 'starts the application again' : 'leaves it alone'} when #{what}" do
+      calls = Queue.new
+      failed = Object.new
+      failed.define_singleton_method(:ready?) { state == :ready }
+      failed.define_singleton_method(:status) { state }
+      failed.define_singleton_method(:stop) { calls << :stopped }
+      failed.define_singleton_method(:printed?) { |text| "/workspace/lib/half.rb:2: syntax error found".include?(text) }
+      bootstrap = Object.new
+      bootstrap.define_singleton_method(:start) { |**| calls << :started && nil }
+
+      server = build_server(changes_input([{ uri: "file://#{path}", type: 2 }]),
+                            agent_manager: failed, agent_bootstrap: bootstrap, workspace_root: "/workspace")
+      server.run
+
+      expect(Array.new(2) { calls.pop(timeout: starts ? 2 : 0.2) }).to eq(starts ? %i[stopped started] : [nil, nil])
+    end
+  end
+
   it "never leaks an Agent process when two restart triggers race across separate notifications" do
     events = Queue.new
     next_id = 0

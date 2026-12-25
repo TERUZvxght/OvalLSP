@@ -324,6 +324,7 @@ module Ovallsp
         @block_owning_call = nil
         # The method whose body is being read, and whether it is a class's.
         @method_being_read = nil
+        @keywords_of_def = []
         # The last `{ name: }` whose value is a method's.
         @implicit = nil
         # How many block or lambda bodies enclose the node being visited.
@@ -469,13 +470,15 @@ module Ovallsp
       # returns, so no `return` can get between them, and a fourth save
       # added later cannot reintroduce the shape.
       def visit_def_node(node)
-        enclosing = @method_being_read
+        enclosing = [@method_being_read, @keywords_of_def]
+        @keywords_of_def = []
         return walk_nameless_def(node) if @cref.nameless_context?
 
         @method_being_read = [node.name.to_s, !node.receiver.nil? || @cref.declares_singleton?]
+        @keywords_of_def = node.parameters&.keywords || []
         record_and_walk_def(node)
       ensure
-        @method_being_read = enclosing
+        @method_being_read, @keywords_of_def = enclosing
       end
 
       # The declaration is withheld and the body is still walked -- so it
@@ -1415,6 +1418,26 @@ module Ovallsp
         super
       end
 
+      # The name is the variable's and what callers write. Whoever calls a
+      # block or a lambda cannot be told, so theirs is not recorded.
+      def visit_required_keyword_parameter_node(node)
+        record_keyword_parameter(node)
+        super
+      end
+
+      def visit_optional_keyword_parameter_node(node)
+        record_keyword_parameter(node)
+        super
+      end
+
+      def record_keyword_parameter(node)
+        return unless @keywords_of_def.any? { |found| found.equal?(node) }
+
+        name, singleton = @method_being_read
+        record_local_variable(node.name, node.name_loc.chop, write: true)
+        record_keyword(node.name.to_s, node.name_loc.chop, { of: :def, method: name }, singleton: singleton, write: true)
+      end
+
       # A bare `*`, `**` or `&` binds nothing nameable, and Prism gives
       # those a nil name.
       #
@@ -1435,11 +1458,6 @@ module Ovallsp
       # `#record_local_variable` compares the range against the name and
       # declines when they differ, so a location picked wrongly here is
       # dropped rather than recorded wrong.
-      #
-      # **The two keyword nodes are not here, deliberately.** `def m(by:)`
-      # spells the method's interface: rewriting that `by` renames the
-      # keyword every caller passes, not the local. `024.273` names the
-      # direction and names the exception, and `024.272` is the reason.
       def record_parameter_binding(node)
         return unless node.name
 
@@ -1682,10 +1700,8 @@ module Ovallsp
       # replaced the first, so the expansion below was dead code until the
       # suite said so.
       #
-      # A *target* binds FROM the key: `in {a:}` matches the key `a` and
-      # binds a local of that name. Expanding it would rewrite the key and
-      # change which key is matched, so the site is not recorded at all
-      # and `024.272` publishes what that costs.
+      # A *target* binds from the key: `in {a:}` is `in {a: a}`, and
+      # expands the same way. Prism's range for it leaves the colon out.
       #
       # A *read* is the value half: `{a:}` is `{a: a}` and `f(a:)` is
       # `f(a: a)`. Here the whole `a:` is the site and the edit *expands*
@@ -1693,9 +1709,8 @@ module Ovallsp
       # a longer string is right rather than lossy.
       def visit_implicit_node(node)
         value = node.value
-        return if value.is_a?(Prism::LocalVariableTargetNode)
-
-        unless value.is_a?(Prism::LocalVariableReadNode)
+        target = value.is_a?(Prism::LocalVariableTargetNode)
+        unless target || value.is_a?(Prism::LocalVariableReadNode)
           @implicit = node
           return super
         end
@@ -1707,14 +1722,9 @@ module Ovallsp
         frame = binding_scope(value.name)
         return unless frame
 
-        record_reference(:local_variable, value.name.to_s, node.location,
-                         scope_id: frame.id, owner: frame.owner, implicit_hash_value: true,
-                         # A read: `{ name: }` passes the local's value.
-                         # This reached `record_reference` directly and
-                         # took the `nil` default, which downstream reads
-                         # as "not a local" -- so one occurrence of a
-                         # local answered `Text` and the next `Read`.
-                         write: false)
+        location = target ? value.location.copy(length: value.location.length + 1) : node.location
+        record_reference(:local_variable, value.name.to_s, location,
+                         scope_id: frame.id, owner: frame.owner, implicit_hash_value: true, write: target)
         # `super` is deliberately not called, and deliberately not
         # *guarded against* either: measured, descending adds no second
         # candidate for the same name, because the read inside an
@@ -1826,6 +1836,8 @@ module Ovallsp
 
       def visit_super_node(node)
         record_super(node.keyword_loc)
+        name, singleton = @method_being_read
+        record_keywords_passed(node, { of: :super, method: name }, receiver: nil, singleton: singleton) if name
         super
       end
 
@@ -3468,6 +3480,10 @@ module Ovallsp
           record_method_name(sent.unescaped, sent.value_loc, receiver: receiver, singleton: singleton)
         elsif node.receiver.nil? && current_owner && @cref.self_is_module?
           record_macro_names(node)
+        elsif node.receiver.nil?
+          # What this method makes of the word it does not say: `apply(:_name)`.
+          (node.arguments&.arguments || []).select { |argument| Index::NamedMethods.name?(argument) }
+                                           .each { |symbol| record_reference(:symbol, symbol.unescaped, symbol.value_loc) }
         end
       end
 
@@ -3553,6 +3569,29 @@ module Ovallsp
           scope_id: nil, owner: call_owner, singleton: singleton, receiver: receiver,
           lexical_nesting: current_lexical_nesting, arguments: call_argument_shape(node),
           implicit_hash_value: !shorthand.nil?
+        )
+        sent = Index::NamedMethods.sent(node)
+        called = sent ? { of: :method_name, method: sent.unescaped } : { of: :method_call, method: node.name.to_s }
+        record_keywords_passed(node, called, receiver: receiver, singleton: singleton)
+      end
+
+      def record_keywords_passed(node, called, receiver:, singleton:)
+        (node.arguments&.arguments || []).grep(Prism::KeywordHashNode).flat_map(&:elements).grep(Prism::AssocNode).each do |pair|
+          next unless Index::NamedMethods.name?(pair.key)
+
+          implicit = pair.value.is_a?(Prism::ImplicitNode)
+          record_keyword(pair.key.unescaped, implicit ? pair.value.location : pair.key.value_loc, called,
+                         receiver: receiver, singleton: singleton, implicit_hash_value: implicit)
+        end
+      end
+
+      def record_keyword(name, location, called, singleton:, receiver: nil, write: false, implicit_hash_value: false)
+        owner = current_owner
+        owner = "Object" if owner.nil? && receiver.nil? && @cref.top_level?
+        @reference_candidates << Index::ReferenceCandidate.new(
+          kind: :keyword, name: name, location: Index::SourceLocation.to_range(location, @lines), scope_id: nil,
+          owner: owner, singleton: singleton, receiver: receiver, lexical_nesting: current_lexical_nesting,
+          arguments: called, write: write, implicit_hash_value: implicit_hash_value
         )
       end
 

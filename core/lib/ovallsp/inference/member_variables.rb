@@ -75,17 +75,11 @@ module Ovallsp
 
       # Whether the block ran without meeting something already under way.
       def uninterrupted
-        trail = @trail
-        before = trail.status
-        trail.status = :complete
-        yield
-        trail.status == :complete
-      ensure
-        trail.status = before unless before == :complete
+        @trail.apart { yield } == :complete
       end
 
       def reentered(types)
-        @trail.status = :recursive_widened if @trail.status == :complete
+        @trail.cut_short(:recursive_widened)
         joined = Types.join(types) unless types.empty?
         # `@length = nil` in `initialize`, with the rest still to be read.
         joined == Types::NIL ? Types::UNKNOWN : joined
@@ -93,8 +87,9 @@ module Ovallsp
 
       def each_assignment(owner, name, singleton)
         @local&.member_assignments(owner, name.to_s, singleton) { |types| yield types }
-        declarations(owner, singleton) do |symbol_id, body|
-          next unless body.include?(name.to_s)
+        mentions(owner, name.to_s, singleton).each do |symbol_id, uri, assigns|
+          next if @local && uri == @local.uri
+          next @trail.dependencies << symbol_id unless assigns
 
           summary = @services.method_analyzer.summarize(symbol_id: symbol_id, trail: @trail)
           @trail.depend_on(summary)
@@ -105,15 +100,46 @@ module Ovallsp
 
       def names(owner, singleton)
         found = @local ? @local.member_names(owner, singleton) : []
-        declarations(owner, singleton) do |_symbol_id, body|
+        declarations(owner, singleton) do |_symbol_id, uri, body|
+          next if @local && uri == @local.uri
+
           found.concat(body.scan(WRITTEN_NAME).flatten) if body.include?("@")
         end
         found.uniq
       end
 
+      # What gives a variable more than it had, besides an assignment.
+      GROWING = Regexp.union(%w[push append unshift prepend concat store add merge! update delete clear replace fill
+                                compact! delete_if map! collect! extend])
+      BEFORE = /(?:=>|[*,]|\bfor)\s*/
+      AFTER = /\s*(?:=(?![=~>])|(?:\|\||&&|\*\*|<<|>>|[-+*\/%|&^])=|<<|,|\[|&?\.\s*#{GROWING}(?!\w))/
+
+      # Whether source that mentions `name` could give it a value: false
+      # only for what plainly reads it. A method that reads it is the one
+      # usually being asked about, and has nothing to say about it.
+      def self.assigns?(source, name)
+        written = /#{Regexp.escape(name.to_s)}(?!\w)/
+        source.match?(/#{BEFORE}#{written}|#{written}#{AFTER}/)
+      end
+
       WRITTEN_NAME = /(@{1,2}[a-z_]\w*)(?=\s*(?:=(?![=~>])|\|\|=|&&=|[-+*\/%|&^]=|<<|,))/i
 
       private
+
+      # The methods whose source names it, and whether each could assign
+      # it. The same question is asked for every call that is followed, so
+      # its answer is kept until a file changes.
+      def mentions(owner, name, singleton)
+        return [] unless @services.method_analyzer
+
+        @services.method_analyzer.keep_until_edited([owner, name, singleton]) do
+          found = []
+          declarations(owner, singleton) do |symbol_id, uri, body|
+            found << [symbol_id, uri, self.class.assigns?(body, name)] if body.include?(name)
+          end
+          found
+        end
+      end
 
       # Every method of the class and of what it inherits, `initialize`
       # first: it is where a variable's type is usually plainest. A gem's
@@ -126,11 +152,10 @@ module Ovallsp
           ids = index.method_symbol_ids(name, kind: on_singleton ? :singleton_method : :instance_method)
           ids.sort_by { |id| [id.name == "initialize" ? 0 : 1, id.name] }.each do |symbol_id|
             index.declarations_with_uri(symbol_id).each do |uri, declaration|
-              next if @local && uri == @local.uri
               next if name != owner && Index::SymbolId.bare_name(name) != owner && index.library?(uri)
 
               body = index.body_source(uri, declaration)
-              yield symbol_id, body if body
+              yield symbol_id, uri, body if body
             end
           end
         end

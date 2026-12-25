@@ -786,7 +786,7 @@ RSpec.describe Ovallsp::ParserService do
 
     def sites(summary)
       summary.reference_candidates
-             .reject { |c| c.kind == :constant }
+             .reject { |c| %i[constant keyword].include?(c.kind) }
              .select { |c| c.location[:start][:line] == 5 }
              .sort_by { |c| c.location[:start][:character] }
              .map do |c|
@@ -809,11 +809,7 @@ RSpec.describe Ovallsp::ParserService do
     end
 
     # **A pattern match's `in { a: }` is an `ImplicitNode` too**, and it
-    # is the shape that punishes a guard written as "any local node":
-    # its range is the identifier *without* the colon, so expanding
-    # there would write a key that is not in the source. Prism tells the
-    # two apart and this reads the distinction rather than the class
-    # name:
+    # its range is the identifier *without* the colon:
     #
     #   $ ruby -rprism -e '
     #   h = Prism.parse(%q(a = 1; { a: })).value.statements.body.last.elements.first.value
@@ -823,17 +819,12 @@ RSpec.describe Ovallsp::ParserService do
     #   # => [["a:", Prism::LocalVariableReadNode], ["a", Prism::LocalVariableTargetNode]]
     #   # ruby 3.4.10
     #
-    # What the pattern's binding site records is `024.260`'s business,
-    # not this one's: it is a target node and this parser records no
-    # target nodes at all. The assertion is that nothing on that line
-    # carries the flag, which is what stays true whichever way `024.260`
-    # goes.
-    it "leaves a pattern match's shorthand to the ordinary walk" do
+    # Recorded with the colon, `{ a: }` becomes `{ a: new }` in both.
+    it "records a pattern match's shorthand as a binding, colon included" do
       pattern = "def go\n  a = 1\n  case a\n  in { a: }\n    a\n  end\nend\n"
-      summary = described_class.new.summarize(document(pattern))
+      flagged = described_class.new.summarize(document(pattern)).reference_candidates.select(&:implicit_hash_value)
 
-      flagged = summary.reference_candidates.select(&:implicit_hash_value)
-      expect(flagged).to be_empty
+      expect(flagged.map { |found| [found.location[:start][:character], found.location[:end][:character], found.write] }).to eq([[7, 9, true]])
     end
   end
 end

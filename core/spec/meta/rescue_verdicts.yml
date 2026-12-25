@@ -102,6 +102,7 @@
 "core/lib/ovallsp/runtime_agent/agent.rb#run": "contained: break ends the agent loop, and the engine falls back to its static answers"
 "core/lib/ovallsp/runtime_agent/agent.rb#dispatch": surfaces
 "core/lib/ovallsp/runtime_agent/agent.rb#eager_load_models!": surfaces
+"core/lib/ovallsp/runtime_agent/agent.rb#load_one_by_one": surfaces
 "core/lib/ovallsp/runtime_agent/agent.rb#active_record_api": surfaces
 "core/lib/ovallsp/runtime_agent/agent.rb#names_taking_arguments": "contained: false omits the arity hint"
 "core/lib/ovallsp/runtime_agent/agent.rb#resolve_owner": "contained: nil omits the observation rather than attributing it wrongly"

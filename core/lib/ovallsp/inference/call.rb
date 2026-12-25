@@ -85,16 +85,39 @@ module Ovallsp
     class Trail
       MAX_DEPTH = 12
 
-      attr_reader :in_progress, :depth, :budget, :dependencies
-      attr_accessor :status
+      attr_reader :in_progress, :depth, :budget, :dependencies, :status, :alone
 
-      def initialize(budget:, in_progress: [].freeze, depth: 0, max_depth: MAX_DEPTH)
+      # `alone` is a method asked about on its own, from within a question
+      # about others.
+      def initialize(budget:, in_progress: [].freeze, depth: 0, max_depth: MAX_DEPTH, alone: false)
         @budget = budget
         @in_progress = in_progress
         @depth = depth
         @max_depth = max_depth
-        @dependencies = []
+        @dependencies = Set.new
         @status = :complete
+        @alone = alone
+        @unsettled = false
+      end
+
+      # Whether asking from somewhere else could give a better answer.
+      # What a method answers may be cut short and still be all there is.
+      def unsettled? = @unsettled
+      def unsettle = @unsettled = true
+
+      def cut_short(status)
+        unsettle
+        @status = status unless @status == :timeout
+      end
+
+      # What the block's own part was cut short by, if anything.
+      def apart
+        before = @status
+        @status = :complete
+        yield
+        @status
+      ensure
+        @status = before unless before == :complete
       end
 
       # Following a gem's method is a question of its own, with an
@@ -102,21 +125,24 @@ module Ovallsp
       # still gets read.
       def enter_library(symbol_id, steps:, depth:)
         Trail.new(budget: @budget.library.slice(steps), in_progress: [*@in_progress, symbol_id].freeze,
-                  depth: @depth + 1, max_depth: [@max_depth, @depth + depth].min)
+                  depth: @depth + 1, max_depth: [@max_depth, @depth + depth].min, alone: @alone)
       end
 
       def enter(symbol_id)
         Trail.new(budget: @budget, in_progress: [*@in_progress, symbol_id].freeze, depth: @depth + 1,
-                  max_depth: @max_depth)
+                  max_depth: @max_depth, alone: @alone)
       end
 
       def visiting?(symbol_id) = @in_progress.include?(symbol_id)
       def too_deep? = @depth >= @max_depth || @budget.spent?
 
       # Records that an answer leaned on another method's, and inherits
-      # what cut that one short.
+      # what cut that one short. An answer cut short is not kept, so what
+      # it leaned on is recorded here too: nothing else remembers it.
       def depend_on(summary)
+        unsettle unless summary.settled
         @dependencies << summary.symbol_id
+        @dependencies.merge(summary.dependencies) unless summary.status == :complete
         case summary.status
         when :timeout then @status = :timeout
         when :recursive_widened then @status = :recursive_widened unless @status == :timeout

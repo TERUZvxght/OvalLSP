@@ -12,6 +12,8 @@ module Ovallsp
     # - `order.total += 1` is `total` and `total=`
     # - a `def` under `module_function` is a method of the module and of what
     #   includes it
+    # - a keyword parameter is a variable of the method and what its callers
+    #   write, and an override takes the same ones
     # - an override is found by the name of what it overrides
     # - a class and what it inherits from share their instance variables
     class Family
@@ -37,6 +39,15 @@ module Ovallsp
         members
       end
 
+      # A keyword parameter's two sides, or nothing.
+      def parameter(symbol_id)
+        case symbol_id.kind
+        when :local_variable then keyword_of(symbol_id).flat_map { |found| [found, symbol_id] }
+        when :keyword then [symbol_id, *variables_of(symbol_id)]
+        else []
+        end
+      end
+
       # The macros `symbol_id` is declared by, by name.
       def macros(symbol_id)
         @index.declarations_with_uri(symbol_id).select { |_, found| found.origin == :generated }.map do |uri, found|
@@ -44,6 +55,18 @@ module Ovallsp
             candidate.name == symbol_id.name && candidate.kind == symbol_id.kind && candidate.source_location == found.location
           end
           fact&.origin
+        end
+      end
+
+      def method_of(keyword)
+        kind, name = keyword.discriminator
+        Index::SymbolId.new(kind: kind, owner: keyword.owner, name: name, discriminator: nil)
+      end
+
+      # Whether an installed gem's method takes it.
+      def library_keyword?(keyword)
+        @index.declarations_with_uri(method_of(keyword)).any? do |uri, found|
+          @index.library?(uri) && found.parameters.any? { |parameter| parameter.name.to_s == keyword.name }
         end
       end
 
@@ -56,8 +79,39 @@ module Ovallsp
         when :ivar then attributes_of(member) + inherited_variables(member)
         when :cvar then inherited_variables(member)
         when :constant then redefinitions(member)
+        when :local_variable then keyword_of(member)
+        when :keyword then variables_of(member) + overriding_keywords(member)
         else []
         end
+      end
+
+      def keyword_of(member)
+        written = @references.references(member).select(&:write)
+        written.flat_map do |found|
+          at_the_same_place(found, :keyword).map do |keyword|
+            method = Index::SymbolId.new(kind: keyword.singleton ? :singleton_method : :instance_method, owner: keyword.owner,
+                                         name: keyword.arguments[:method], discriminator: nil)
+            Index::SymbolId.keyword(method, keyword.name)
+          end
+        end
+      end
+
+      def variables_of(member)
+        @references.references(member).select(&:write).flat_map do |found|
+          at_the_same_place(found, :local_variable).map { |variable| Index::SymbolId.local(found.uri, variable) }
+        end
+      end
+
+      def at_the_same_place(reference, kind)
+        candidates = @index.summary_for_uri(reference.uri)&.reference_candidates || []
+        candidates.select { |found| found.kind == kind && found.write && found.location == reference.location }
+      end
+
+      def overriding_keywords(member)
+        method = method_of(member)
+        others = overrides(method) + module_function_twin(method)
+        others.map { |other| Index::SymbolId.keyword(other, member.name) }
+              .select { |other| @references.references(other).any?(&:write) || library_keyword?(other) }
       end
 
       def overrides(member)

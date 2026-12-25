@@ -36,7 +36,7 @@ multiple builds, option 2: bundling the Ruby runtime itself).
 
 | Version | Tier | Basis |
 |---|---|---|
-| 3.4 (run under 3.4.5, 3.4.7 and 3.4.10) | supported | `core/`'s test suite (3,905 examples, a number `core/spec/meta/documented_counts_spec.rb` compares with the run that is executing) is run and green, by CI and before each release |
+| 3.4 (run under 3.4.5, 3.4.7 and 3.4.10) | supported | `core/`'s test suite (3,935 examples, a number `core/spec/meta/documented_counts_spec.rb` compares with the run that is executing) is run and green, by CI and before each release |
 | 3.3 | best effort | CI runs the suite on it with current gems. The prism and rbs it ships itself (0.19, 3.4) are too old to run on, so the extension uses an installed Ruby 3.4 for the server, or asks for `gem install prism rbs` |
 | 4.0 (last run under 4.0.6, 0.2.1) | best effort | It ships a prism and an rbs the server runs on. A CI job runs the suite on every pull request and every push to `main` and reports how many examples executed, without gating |
 | 3.5 | does not exist | 4.0 followed 3.4 |

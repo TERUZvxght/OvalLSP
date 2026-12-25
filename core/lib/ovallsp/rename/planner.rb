@@ -26,9 +26,12 @@ module Ovallsp
       # Macros whose argument is the name of the one thing they make.
       EXACT = %i[scope].freeze
 
-      # Ruby calls these by name, on an object or on a class.
+      # Ruby calls these by name, on an object or on a class, and Enumerable
+      # calls `each`.
       HOOKS = %w[initialize initialize_copy initialize_dup initialize_clone method_missing respond_to_missing? inherited
-                 included extended prepended method_added singleton_method_added method_removed const_missing].freeze
+                 included extended prepended method_added singleton_method_added method_removed const_missing
+                 marshal_dump marshal_load _dump _load to_str to_ary to_hash to_proc to_path to_io to_int coerce exception
+                 deconstruct deconstruct_keys].freeze
 
       def initialize(workspace_index:, reference_index:, hierarchy_index: nil)
         @workspace_index = workspace_index
@@ -46,6 +49,9 @@ module Ovallsp
 
         { placeholder: placeholder(symbol_id) }
       end
+
+      # What a keyword parameter is besides `symbol_id`, itself included.
+      def parameter(symbol_id) = @family.parameter(symbol_id)
 
       # Why this is not renamed whatever the new name, or nil. `prepare` and
       # `plan` both ask, so that no box opens for a rename that is refused.
@@ -69,7 +75,8 @@ module Ovallsp
         conflicts = renamed.flat_map { |member, name| @conflicts.of(member, name) }.uniq
         return conflicted_plan(symbol_id, conflicts, generation) unless conflicts.empty?
 
-        edits = renamed.flat_map { |member, name| edits_for(member, name) }.uniq { |edit| [edit[:uri], edit[:range]] }
+        edits = renamed.flat_map { |member, name| edits_for(member, name) }.group_by { |edit| edit.values_at(:uri, :range) }
+                       .map { |_, same| same.map { |edit| edit[:new_text] }.uniq.one? ? same.first : both_sides(same.first, renamed[symbol_id]) }
         Plan.new(target: symbol_id, confirmed_edits: edits, dynamic_candidates: untouched(family, edits), generation: generation)
       end
 
@@ -83,8 +90,8 @@ module Ovallsp
         return "`#{name}` comes from #{source}. Rename it there." if source
 
         declarations = @workspace_index.declarations_with_uri(member)
-        return "`#{name}` is declared by an installed gem." if declarations.any? { |uri, _| @workspace_index.library?(uri) }
-        return "`#{name}` is bound by a keyword parameter or a pattern, where the name means more than the variable." if binding_site_unknown?(member)
+        return "`#{name}` is declared by an installed gem." if declarations.any? { |uri, _| @workspace_index.library?(uri) } || gems_keyword?(member)
+        return "`#{name}` is bound by a pattern or a block's keyword parameter, where the name means more than the variable." if binding_site_unknown?(member)
         return "`#{name}` is assigned somewhere this cannot see." if assigned_elsewhere?(member)
         return nil unless METHODS.include?(member.kind)
         return "`#{name}` is not a name that can be changed." unless Names::METHOD.match?(name)
@@ -101,14 +108,18 @@ module Ovallsp
         chain = @relations.inherited_owners(member.owner).map { |owner| Index::SymbolId.bare_name(owner) }
         return Interpreter.method?("Class", member.name, singleton: false, public_only: true) if singleton
 
+        return true if member.name == "each" && chain.include?("Enumerable")
+
         (chain | ["Object"]).any? { |owner| Interpreter.method?(owner, member.name, singleton: false, public_only: true) }
       end
 
+      def gems_keyword?(member) = member.kind == :keyword && @family.library_keyword?(member)
+
       # A local whose occurrences hold no write is bound by something this
-      # does not record: a keyword parameter, or `in {name:}`. Rewriting the
+      # does not record: a block's keyword parameter, or `in {name:}`. Rewriting the
       # rest would leave the binding behind.
       def binding_site_unknown?(symbol_id)
-        return false unless symbol_id.kind == :local_variable
+        return false unless %i[local_variable keyword].include?(symbol_id.kind)
         return true if @workspace_index.pattern_bound_name?(simple_name(symbol_id))
 
         references = @reference_index.references(symbol_id, minimum_confidence: :high)
@@ -217,17 +228,32 @@ module Ovallsp
       #   # ruby 3.4.10
       def edit_text(symbol_id, new_name, implicit_hash_value)
         return new_name unless implicit_hash_value
+        return "#{new_name}: #{simple_name(symbol_id)}" if symbol_id.kind == :keyword
 
         "#{simple_name(symbol_id)}: #{new_name}"
       end
 
+      # `take(name:)` in the method that has the `name:` of its own, or in an
+      # override: the key and the variable both change.
+      def both_sides(edit, new_name) = edit.merge(new_text: "#{new_name}:")
+
+      def may_be_sent_to?(owner, writer)
+        !writer.nil? && (Index::SymbolId.qualify_owner(writer) == owner || @relations.related?(owner, writer))
+      end
+
+      # What a call of `name` may run: `Foo.new` runs `initialize`, and a
+      # job's `perform_later` its `perform`.
+      def called_as(name) = [name, ("initialize" if name == "new"), ("perform" if name.start_with?("perform_"))].compact
+
       # Where a method of the family's names is called and nothing says on
       # what.
       def untouched(family, edits)
-        names = family.select { |member| METHODS.include?(member.kind) }.to_set(&:name)
+        owners = family.select { |member| METHODS.include?(member.kind) }.group_by(&:name).transform_values { |found| found.map(&:owner) }
+        names = owners.keys.to_set
         shared = family.select { |member| member.kind == :ivar }.to_set(&:name)
         constants = family.select { |member| %i[class module constant].include?(member.kind) }.to_set { |member| simple_name(member) }
-        return [] if [names, shared, constants].all?(&:empty?)
+        keywords = family.select { |member| member.kind == :keyword }.to_set { |member| [member.name, @family.method_of(member).name] }
+        return [] if [names, shared, constants, keywords].all?(&:empty?)
 
         edited = edits.to_set { |edit| [edit[:uri], edit[:range]] }
         @workspace_index.own_summaries.flat_map do |summary|
@@ -238,13 +264,16 @@ module Ovallsp
             when :method_call, :method_name then names.include?(found.name)
             when :ivar then shared_here.include?(found.name)
             when :constant_name then found.receiver && constants.include?(found.name)
+            when :symbol then owners.fetch(found.name, []).any? { |owner| may_be_sent_to?(owner, found.owner) }
+            when :keyword then called_as(found.arguments[:method]).any? { |name| keywords.include?([found.name, name]) }
             end
           end
           next [] if called.empty?
 
-          known = @reference_index.references_in(summary.uri, called.map(&:name).uniq).select { |found| found.symbol_id.owner }.to_set(&:location)
-          called.map(&:location).uniq.reject { |range| known.include?(range) || edited.include?([summary.uri, range]) }
-                .map { |range| { uri: summary.uri, range: range } }
+          known = @reference_index.references_in(summary.uri, called).select { |found| found.symbol_id.owner }
+                                  .to_set { |found| [found.kind, found.location] }
+          called.reject { |found| known.include?([found.kind, found.location]) || edited.include?([summary.uri, found.location]) }
+                .map(&:location).uniq.map { |range| { uri: summary.uri, range: range } }
         end
       end
     end

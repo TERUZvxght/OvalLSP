@@ -97,10 +97,10 @@ module Ovallsp
         @mutex.synchronize { @by_symbol.keys.select { |found| found.kind == kind && found.name == name } }
       end
 
-      # The certain references written as one of these names, and maybe
+      # The certain references written as these candidates are, and maybe
       # others, in one file.
-      def references_in(uri, names)
-        names.each { |name| @on_demand.call(nil, name) }
+      def references_in(uri, candidates)
+        candidates.map { |found| [found.kind, found.name] }.uniq.each { |kind, name| @on_demand.call(kind, name) }
         @mutex.synchronize { @by_uri.fetch(uri, []).select { |found| found.confidence == :high } }
       end
 

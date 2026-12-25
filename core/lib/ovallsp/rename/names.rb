@@ -13,12 +13,12 @@ module Ovallsp
       METHOD = /\A#{LETTER}#{WORD}[?!=]?\z/
       CONSTANT = /\A[[:upper:]]#{WORD}\z/
       IDENTIFIER_PATTERNS = {
-        local_variable: LOCAL, instance_method: METHOD, singleton_method: METHOD,
+        local_variable: LOCAL, keyword: LOCAL, instance_method: METHOD, singleton_method: METHOD,
         ivar: /\A@#{LETTER}#{WORD}\z/, cvar: /\A@@#{LETTER}#{WORD}\z/,
         class: CONSTANT, module: CONSTANT, constant: CONSTANT
       }.freeze
       READABLE = { instance_method: "method", singleton_method: "method", ivar: "instance variable", cvar: "class variable",
-                   local_variable: "local variable" }.freeze
+                   local_variable: "local variable", keyword: "keyword" }.freeze
 
       module_function
 

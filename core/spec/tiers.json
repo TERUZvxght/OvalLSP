@@ -1914,5 +1914,12 @@
       "core"
     ],
     "parallel": true
+  },
+  "spec/ovallsp/server_edit_keeps_up_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
   }
 }

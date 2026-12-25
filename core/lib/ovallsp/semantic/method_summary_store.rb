@@ -34,8 +34,8 @@ module Ovallsp
     # - answer: the return type with Types::BLOCK_RESULT still standing
     #   where the method hands back what its block said.
     MethodSummary = Data.define(:symbol_id, :return_type, :dependencies, :confidence, :generation, :status,
-                                :yields, :variable_writes, :answer) do
-      def initialize(return_type:, yields: [].freeze, variable_writes: {}.freeze, answer: return_type, **rest)
+                                :yields, :variable_writes, :answer, :settled) do
+      def initialize(return_type:, yields: [].freeze, variable_writes: {}.freeze, answer: return_type, settled: true, **rest)
         super
       end
 

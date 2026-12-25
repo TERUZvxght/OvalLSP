@@ -1494,7 +1494,7 @@ module Ovallsp
     # concurrent Cold Index or didChange from being answered from an older
     # snapshot.
     def find_references_named(kind, name)
-      wanted = [kind == :local_variable, Semantic::ReferenceIndex.word(name)]
+      wanted = [(kind if NAMED_APART.include?(kind)), Semantic::ReferenceIndex.word(name)]
       @reference_rebuild_mutex.synchronize do
         loop do
           state = reference_state
@@ -1514,12 +1514,12 @@ module Ovallsp
       end
     end
 
-    def resolve_references_named(local, word)
+    def resolve_references_named(apart, word)
       summaries = @file_summaries.dup
-      names = local ? [word] : spellings_of(word, summaries.each_value)
+      names = apart ? [word] : spellings_of(word, summaries.each_value)
       summaries.each_with_object({}) do |(uri, summary), found|
         candidates = summary.reference_candidates.select do |candidate|
-          (candidate.kind == :local_variable) == local && names.include?(Semantic::ReferenceIndex.word(candidate.name))
+          (candidate.kind if NAMED_APART.include?(candidate.kind)) == apart && names.include?(Semantic::ReferenceIndex.word(candidate.name))
         end
         next if candidates.empty?
 
@@ -1531,6 +1531,11 @@ module Ovallsp
         @logger.error("failed to resolve references for #{uri}: #{e.class}: #{e.message}")
       end
     end
+
+    # A local or a keyword called `name` has nothing to do with the many
+    # methods that are, and is not to wait for them.
+    NAMED_APART = %i[local_variable keyword].freeze
+    private_constant :NAMED_APART
 
     # What a call may be written as and be of a method called `word`.
     def spellings_of(word, summaries)
@@ -1561,53 +1566,22 @@ module Ovallsp
       ]
     end
 
-    # MethodSummaryStore's cache (Task 010, wired into resolution by Task
-    # 013) is keyed by SymbolId, not by file, so it needs its own
-    # invalidation trigger independent of WorkspaceIndex/HierarchyIndex —
-    # every method a uri declared *before* this replace must be
-    # invalidated (and, transitively, everything that depended on it),
-    # or an edited method body would keep returning its stale cached
-    # return type indefinitely.
-    #
-    # `previous_declarations` always comes from
-    # WorkspaceIndex#declarations_for_uri, called by the caller *before*
-    # its own #replace_file/#remove_file for the same uri — WorkspaceIndex
-    # is the single write path every source (didOpen/didChange, disk
-    # re-reads, Cold Index) already funnels through, so this needs no
-    # Server-side bookkeeping of its own to stay in sync. An earlier
-    # version of this fix kept a separate `@method_symbol_ids_by_uri`
-    # shadow hash that only #reindex/#reindex_from_disk updated — Cold
-    # Index populated WorkspaceIndex directly without touching it, so a
-    # file only ever cold-indexed (never opened) whose *first* Server-side
-    # touch was an external disk edit invalidated nothing, leaving a
-    # stale cached return type for any method already summarized through
-    # some other open file's call chain (found by an independent review;
-    # deriving "previous" from WorkspaceIndex itself instead closes this
-    # for every caller, present and future, rather than patching Cold
-    # Index specifically). Deliberately invalidates on every replace
-    # rather than diffing old/new declarations for real changes: matching
-    # HierarchyIndex's own "always a full swap" policy, correctness over
-    # cache-hit-rate here.
-    def invalidate_method_summaries(declarations)
-      symbol_ids = declarations.select { |d| %i[instance_method singleton_method].include?(d.symbol_id.kind) }
-                               .map(&:symbol_id)
-      @method_summary_store.invalidate(symbol_ids) unless symbol_ids.empty?
-    end
-
-    # A summary names the methods it leaned on, and that is not everything
-    # it leaned on: a method that did not exist yet, a constant, a class's
-    # superclass, an instance variable another method now assigns. When one
-    # of those changes, everything the workspace's methods were found to
-    # answer is asked again.
+    # A summary names the methods and constants it leaned on, and that is
+    # not everything it leaned on: a method that did not exist yet, a
+    # class's superclass, a macro, a variable another method now mentions.
+    # When one of those changes, everything the workspace was found to
+    # answer is asked again; otherwise only what leaned on a body that did.
+    # A keystroke in one method leaves its neighbours' answers standing.
     def invalidate_summaries_for(before, after, reshaped)
-      return @method_summary_store.clear_workspace if reshaped || variable_writes(before) != variable_writes(after)
+      earlier, later = [before, after].map { |side| side.to_set { |found| [found.symbol_id, found.body_source] } }
+      return @method_summary_store.clear_workspace if reshaped || members_named(earlier - later) != members_named(later - earlier)
 
-      invalidate_method_summaries(before)
+      @method_summary_store.invalidate((earlier ^ later).map(&:first))
     end
 
-    def variable_writes(declarations)
-      declarations.filter_map { |d| d.body_source if d.body_source&.include?("@") }
-    end
+    def generated_shape(summary) = (summary&.generated_method_facts || []).map { |fact| fact.with(source_location: nil) }.to_set
+
+    def members_named(bodies) = bodies.to_h { |id, body| [id, body.to_s.scan(/@{1,2}[a-zA-Z_]\w*/).to_set] }.reject { |_, names| names.empty? }
 
     # The installed gems, read and indexed behind everything else: what
     # makes `params`, a superclass's methods and a jump into a gem work
@@ -1748,7 +1722,8 @@ module Ovallsp
         @file_summaries[summary.uri] = summary
         declarations_changed = dependable_shape(previous_declarations, previous_summary) !=
                                dependable_shape(summary.declarations, summary)
-        invalidate_summaries_for(previous_declarations, summary.declarations, declarations_changed)
+        invalidate_summaries_for(previous_declarations, summary.declarations,
+                                 declarations_changed || generated_shape(previous_summary) != generated_shape(summary))
         @generated_method_index.replace_file(uri: summary.uri, facts: summary.generated_method_facts)
         mark_reference_index_dirty
         true
@@ -1911,13 +1886,12 @@ module Ovallsp
     end
 
     def remove_index_contribution(uri)
-      previous_declarations = @workspace_index.declarations_for_uri(uri)
       @workspace_index.remove_file(uri)
       @hierarchy_index.remove_file(uri)
       @reference_index.remove_file(uri)
       @generated_method_index.remove_file(uri)
       @file_summaries.delete(uri)
-      invalidate_method_summaries(previous_declarations)
+      @method_summary_store.clear_workspace
       mark_reference_index_dirty
     end
 
@@ -2634,9 +2608,10 @@ module Ovallsp
 
     # `attr_accessor :total` declares a reader and a writer by one word, and
     # a `def` under `module_function` a method of the module and of what
-    # includes it. Whoever asks about one asks about both.
+    # includes it, and a keyword parameter is a variable and what callers
+    # write. Whoever asks about one asks about both.
     def declared_by_one_word(symbol_id)
-      @workspace_index.declarations_with_uri(symbol_id).flat_map do |uri, declared|
+      @rename_planner.parameter(symbol_id) | @workspace_index.declarations_with_uri(symbol_id).flat_map do |uri, declared|
         next [] unless declared.name_location
 
         @workspace_index.summary_for_uri(uri).declarations.select { |other| other.name_location == declared.name_location }.map(&:symbol_id)
@@ -3166,7 +3141,7 @@ module Ovallsp
       resolved = @reference_resolver.resolve(document, calls, uri: uri, generation: @reference_index.generation)
       by_location = resolved.to_h { |reference| [reference.location, reference] }
       calls.flat_map do |candidate|
-        callee = candidate.name == "new" ? constructor_of(document, candidate) : by_location[candidate.location]&.symbol_id
+        callee = by_location[candidate.location]&.symbol_id
         next [] unless callee
 
         parameters = positionally_mappable_parameters(parameters_of(callee))
@@ -3248,21 +3223,6 @@ module Ovallsp
     def parameters_of(symbol_id)
       _, found = @workspace_index.declarations_with_uri(symbol_id).first
       found ? Array(found.parameters) : []
-    end
-
-    # The `initialize` that `Widget.new` runs, or a `new` of its own.
-    def constructor_of(document, candidate)
-      receiver = @reference_resolver.receiver_type_for(document, candidate)
-      made = receiver && Types.class_object?(receiver) ? receiver.type_arg : receiver
-      # A constant in front of `new` is read as the class it names.
-      return nil if made.nil? || (candidate.receiver.is_a?(Hash) && made.equal?(receiver))
-
-      [[Types.class_object(made), "new"], [made, "initialize"]].each do |type, name|
-        found = @method_resolver.resolve(receiver_type: type, name: name, context: { implicit_self: true })
-                                .reject { |match| match.declarations.empty? }.min_by(&:lookup_rank)
-        return found.symbol_id if found
-      end
-      nil
     end
 
     # Diagnostic fixes plus explicit stdlib imports (Task 064, ADR-0007).
@@ -3584,7 +3544,7 @@ module Ovallsp
       raise RequestRefused, reason if reason
 
       result = @rename_planner.prepare(symbol_id)
-      result && { range: range, placeholder: result[:placeholder] }
+      result && { range: without_colon(document, range), placeholder: result[:placeholder] }
     end
 
     # Task 016: LSP `textDocument/rename`. A rename that cannot be done
@@ -3613,6 +3573,12 @@ module Ovallsp
 
       { documentChanges: edits.map { |place, found| { textDocument: { uri: place, version: open_version(place) }, edits: found } } +
         moves.map { |from, to| { kind: "rename", oldUri: from, newUri: to } } }
+    end
+
+    # `{ name: }` is recorded with the colon the edit has to replace.
+    def without_colon(document, range)
+      last = range[:end].merge(character: range[:end][:character] - 1)
+      document.text[document.position_to_char_offset(last)] == ":" ? range.merge(end: last) : range
     end
 
     # The cursor on a call through an alias, on `super`, or on `new` is on a
@@ -3687,7 +3653,9 @@ module Ovallsp
     # because that reads every file which writes the name, and the editor
     # asks for highlights on every cursor move.
     def symbol_id_and_range_at(document, summary, uri, position)
-      candidate = summary.reference_candidates.find { |c| position_within?(c.location, position) }
+      # In `take(name:)` it is on the variable before it is on the keyword.
+      candidate = summary.reference_candidates.select { |c| position_within?(c.location, position) }
+                         .partition { |c| c.kind != :keyword }.flatten.first
       if candidate
         resolved = @reference_resolver.resolve(document, [candidate], uri: uri, generation: @reference_index.generation).first
         return [resolved.symbol_id, candidate.location] if resolved
@@ -4556,6 +4524,7 @@ module Ovallsp
           end
         end
 
+        needs_restart ||= stopped_the_application?(uri)
         case classify_rails_change(uri)
         when :routes then needs_routes_refresh = true
         when :restart then needs_restart = true
@@ -4766,6 +4735,15 @@ module Ovallsp
     # forget it.
     def maybe_restart_agent
       restart_agent if @agent_manager
+    end
+
+    # Whether an application that is not running named this file when it
+    # stopped.
+    def stopped_the_application?(uri)
+      return false if @agent_manager.nil? || agent_manager_ready?(@agent_manager)
+
+      path = UriUtil.to_path(uri)
+      !path.nil? && @agent_manager.respond_to?(:printed?) && @agent_manager.printed?(path)
     end
 
     # Re-draws routes via agent/reload, then re-fetches the routes section

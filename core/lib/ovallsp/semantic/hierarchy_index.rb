@@ -194,7 +194,7 @@ module Ovallsp
         @signatures = signatures
         @mutex = Mutex.new
         @facts_by_uri = {}
-        @superclass_by_owner = {}
+        @superclasses_by_owner = Hash.new { |h, k| h[k] = [] }
         @prepends_by_owner = Hash.new { |h, k| h[k] = [] }
         @includes_by_owner = Hash.new { |h, k| h[k] = [] }
         @extends_by_owner = Hash.new { |h, k| h[k] = [] }
@@ -359,8 +359,7 @@ module Ovallsp
         canonical = canonical_name(type_name)
         last = canonical.split("::").last
         @mutex.synchronize do
-          superclasses = @superclass_by_owner.values
-          facts = superclasses + [@prepends_by_owner, @includes_by_owner].flat_map { |by_owner| by_owner.values.flatten }
+          facts = [@superclasses_by_owner, @prepends_by_owner, @includes_by_owner].flat_map { |by_owner| by_owner.values.flatten }
           facts.select { |fact| fact.target.to_s.split("::").last == last && target_of(fact) == canonical }
                .map(&:owner).uniq.sort
         end
@@ -559,13 +558,13 @@ module Ovallsp
         return false unless facts
 
         facts[:ancestor].each { |fact| remove_fact_locked(fact) }
-        facts[:alias].each { |fact| @aliases_by_owner[fact.owner]&.delete(fact) }
+        facts[:alias].each { |fact| forget_one(@aliases_by_owner[fact.owner], fact) }
         true
       end
 
       def add_fact_locked(fact)
         case fact.relation
-        when :superclass then @superclass_by_owner[fact.owner] = fact
+        when :superclass then @superclasses_by_owner[fact.owner] << fact
         when :prepend then @prepends_by_owner[fact.owner] << fact
         when :include then @includes_by_owner[fact.owner] << fact
         when :extend then @extends_by_owner[fact.owner] << fact
@@ -574,14 +573,16 @@ module Ovallsp
       end
 
       def remove_fact_locked(fact)
-        case fact.relation
-        when :superclass
-          @superclass_by_owner.delete(fact.owner) if @superclass_by_owner[fact.owner] == fact
-        when :prepend then @prepends_by_owner[fact.owner]&.delete(fact)
-        when :include then @includes_by_owner[fact.owner]&.delete(fact)
-        when :extend then @extends_by_owner[fact.owner]&.delete(fact)
-        when :concern_class_methods then @concern_markers_by_owner[fact.owner]&.delete(fact)
-        end
+        buckets = { superclass: @superclasses_by_owner, prepend: @prepends_by_owner, include: @includes_by_owner,
+                    extend: @extends_by_owner, concern_class_methods: @concern_markers_by_owner }
+        forget_one(buckets.fetch(fact.relation)[fact.owner], fact)
+      end
+
+      # One, not every equal one: two files may say the same thing, and
+      # one of them going leaves the other saying it.
+      def forget_one(bucket, fact)
+        at = bucket.index(fact)
+        bucket.delete_at(at) if at
       end
 
       def compute_ancestors_locked(type_name, singleton:, visited:, origin_for_self: :self)
@@ -1007,7 +1008,7 @@ module Ovallsp
       # The superclass as its `class` line means it: `class Base < Rendering`
       # inside `module Views` is `Views::Rendering` when there is one.
       def superclass_of(canonical)
-        fact = @superclass_by_owner[canonical]
+        fact = @superclasses_by_owner.fetch(canonical, []).last
         return fact unless fact&.target
 
         nested = @workspace_index.nested_type_name(fact.target, nesting: fact.nesting)

@@ -13,7 +13,12 @@ module Ovallsp
     # - kind: :constant, :local_variable, :ivar, :cvar, or :method_call; and
     #   for a name written some other way than by using it, :method_name
     #   (`map(&:name)`, `before_action :go`), :constant_name
-    #   (`private_constant :LIMIT`), and :super
+    #   (`private_constant :LIMIT`), and :super. :keyword is the name of a
+    #   keyword parameter, where a `def` has it (`write` is true) and where
+    #   a call passes it; the rest of it describes that `def` or call, as
+    #   `arguments: { of: its kind, method: its name }`. :symbol is a word
+    #   given to a method of the same object, which may send it; it refers
+    #   to nothing, and whoever renames a method of that name is told
     # - name: raw name as written (no lexical-scope constant resolution —
     #   same "動的解決はしない" boundary AncestorFact already draws)
     # - location: the reference's own LSP range

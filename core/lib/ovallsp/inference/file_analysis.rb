@@ -130,10 +130,10 @@ module Ovallsp
       def member_assignments(owner, name, singleton)
         key = name.to_sym
         each_definition(owner, singleton) do |definition|
-          next unless definition.node.slice.include?(name)
+          next unless definition.node.slice.then { |text| text.include?(name) && MemberVariables.assigns?(text, name) }
 
           read(definition) if definition.state == :unread
-          @trail.status = :recursive_widened if definition.writes.nil?
+          @trail.cut_short(:recursive_widened) if definition.writes.nil?
           types = (definition.writes || definition.frame.variable_writes)[key]
           yield types.dup if types
         end

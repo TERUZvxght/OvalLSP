@@ -89,6 +89,7 @@ module Ovallsp
         when :method_call then resolve_method_call(candidate, place)
         when :method_name then resolve_method_name(candidate, place)
         when :super then resolve_super(candidate, place)
+        when :keyword then resolve_keyword(candidate, place)
         end
       end
 
@@ -109,11 +110,7 @@ module Ovallsp
       # kind whose scope is one file by construction, and only this
       # branch that is qualified.
       def resolve_local(candidate, place)
-        symbol_id = Index::SymbolId.new(
-          kind: :local_variable, owner: "#{place.uri}\u0000#{candidate.owner}##{candidate.scope_id}",
-          name: candidate.name, discriminator: nil
-        )
-        build_reference(candidate, symbol_id, :high, :source, nil, place)
+        build_reference(candidate, Index::SymbolId.local(place.uri, candidate), :high, :source, nil, place)
       end
 
       def resolve_ivar_or_cvar(candidate, place)
@@ -180,6 +177,22 @@ module Ovallsp
           resolve_via_model_registry(candidate, receiver_type, place)
       end
 
+      def resolve_keyword(candidate, place)
+        method, confidence = method_taking(candidate, place)
+        method && build_reference(candidate, Index::SymbolId.keyword(method, candidate.name), confidence, :source, nil, place)
+      end
+
+      def method_taking(candidate, place)
+        kind, name = candidate.arguments.values_at(:of, :method)
+        if kind == :def
+          return [Index::SymbolId.new(kind: candidate.singleton ? :singleton_method : :instance_method, owner: candidate.owner,
+                                      name: name, discriminator: nil), :high]
+        end
+
+        called = resolve_candidate(candidate.with(kind: kind, name: name, arguments: nil, implicit_hash_value: false), place)
+        [called.symbol_id, called.confidence] if called && %i[instance_method singleton_method].include?(called.symbol_id.kind)
+      end
+
       def resolve_super(candidate, place)
         owner = Index::SymbolId.bare_name(candidate.owner)
         above = @method_resolver.hierarchy_index.ancestors(candidate.owner, singleton: candidate.singleton)
@@ -193,6 +206,8 @@ module Ovallsp
 
       def resolve_method_call(candidate, place)
         receiver_type = receiver_type_at(place, candidate)
+        made = constructor(candidate, receiver_type)
+        return build_reference(candidate, made, :high, :source, receiver_type, place).with(by_name: made.name == "new") if made
 
         resolved = receiver_type && (resolve_via_method_resolver(candidate, receiver_type, place) ||
                                       resolve_via_model_registry(candidate, receiver_type, place))
@@ -205,6 +220,22 @@ module Ovallsp
         # class body, where #receiver_type_for already resolves a
         # (fruitless) Nominal for that enclosing class.
         resolve_route_helper(candidate, place)
+      end
+
+      # The `initialize` that `Widget.new` runs, or a `new` of its own.
+      def constructor(candidate, receiver_type)
+        return nil if candidate.name != "new" || receiver_type.nil? || (candidate.receiver.nil? && !candidate.singleton)
+
+        made = Types.class_object?(receiver_type) ? receiver_type.type_arg : receiver_type
+        # A constant in front of `new` is read as the class it names.
+        return nil if candidate.receiver.is_a?(Hash) && made.equal?(receiver_type)
+
+        [[Types.class_object(made), "new"], [made, "initialize"]].each do |type, name|
+          found = @method_resolver.resolve(receiver_type: type, name: name, context: { implicit_self: true })
+                                  .reject { |match| match.declarations.empty? }.min_by(&:lookup_rank)
+          return found.symbol_id if found
+        end
+        nil
       end
 
       def resolve_via_method_resolver(candidate, receiver_type, place) =

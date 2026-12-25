@@ -55,6 +55,10 @@ module Ovallsp
 
       attr_reader :services
 
+      def keep_until_edited(key)
+        kept.fetch(key) { kept[key] = yield }
+      end
+
       # `budget:` is how many calls deep to follow. `trail:` is passed by an
       # evaluation already under way, which carries its own.
       def summarize(symbol_id:, budget: DEFAULT_BUDGET, trail: nil)
@@ -70,8 +74,12 @@ module Ovallsp
       # of its parameters, for a method whose answer depends on them.
       # Answers nil when that is not worth doing.
       def infer_call(symbol_id:, call:, self_type:, trail:, block_type: Types::UNKNOWN)
-        return nil if trail.depth >= MAX_CALL_SITE_DEPTH || trail.visiting?(symbol_id) || trail.too_deep?
         return nil unless call.positionals.any? { |type| known?(type) } || call.keywords.any? { |_, type| known?(type) }
+
+        if trail.depth >= MAX_CALL_SITE_DEPTH || trail.visiting?(symbol_id) || trail.too_deep?
+          trail.unsettle
+          return nil
+        end
 
         uri, declaration = only(@workspace_index.declarations_with_uri(symbol_id))
         body = declaration && @workspace_index.body_source(uri, declaration)
@@ -81,8 +89,7 @@ module Ovallsp
         passed = node && Inference::ParameterTypes.passed(node.parameters, call)
         return nil if passed.nil? || passed.empty?
 
-        inner = trail.enter(symbol_id)
-        type = evaluator(symbol_id, inner, self_type: self_type).eval_method(node, parameter_types: passed)
+        type = with_arguments(symbol_id, node, passed, self_type, trail)
         Types.substitute(type, Types::BLOCK_RESULT.name => block_type)
       rescue Inference::BudgetExceeded
         nil
@@ -92,27 +99,62 @@ module Ovallsp
 
       def known?(type) = !type.is_a?(Types::Unknown)
 
+      # Kept when nothing about where it was asked from decided it.
+      def with_arguments(symbol_id, node, passed, self_type, trail)
+        key = [:call, symbol_id, passed, self_type]
+        type, dependencies = kept[key]
+        trail.dependencies.merge(dependencies) if type
+        return type if type
+
+        inner = trail.enter(symbol_id)
+        type = evaluator(symbol_id, inner, self_type: self_type).eval_method(node, parameter_types: passed)
+        kept[key] = [type, inner.dependencies] unless inner.unsettled?
+        type
+      ensure
+        trail.dependencies.merge(inner.dependencies) if inner
+        trail.unsettle if inner&.unsettled?
+      end
+
+      # What the indexes alone decide, until one of them changes.
+      def kept
+        now = @services.generation
+        held = @kept
+        held = @kept = [now, {}] unless held&.first == now
+        held.last
+      end
+
       def only(list) = list.length == 1 ? list.first : nil
 
       def cached(symbol_id, budget, trail)
-        found = @summary_store.fetch(symbol_id) || @summary_store.tentative(symbol_id)
+        found = @summary_store.fetch(symbol_id)
         return found if found
 
-        return cached_library_method(symbol_id, trail) { |inner| yield inner } if library?(symbol_id)
+        partial = @summary_store.tentative(symbol_id)
+        library = library?(symbol_id)
+        return partial if partial && (library || trail&.alone)
+        return cached_library_method(symbol_id, trail) { |inner| yield inner } if library
 
-        outer = trail || Inference::Trail.new(budget: Inference::Budget.new(MAX_STEPS), max_depth: budget)
-        return widened(symbol_id, :recursive_widened) if outer.visiting?(symbol_id)
-        return widened(symbol_id, :timeout) if outer.too_deep?
+        outer = trail || own_trail(budget)
+        return partial || widened(symbol_id, :recursive_widened) if outer.visiting?(symbol_id)
+        return partial || widened(symbol_id, :timeout) if outer.too_deep?
 
-        summary = yield outer.enter(symbol_id)
-        if summary.status == :complete || outer.depth.zero?
-          @summary_store.replace(summary)
+        # Cut short every time it was reached from another method: asked on
+        # its own, it gets the best answer there is, and keeps it.
+        outer = own_trail(budget, alone: true) if partial
+        inner = outer.enter(symbol_id)
+        summary = yield inner
+        if summary.settled || outer.depth.zero?
+          @summary_store.replace(summary = summary.with(settled: true))
         else
           @summary_store.offer(summary)
         end
         summary
       rescue Inference::BudgetExceeded
-        widened(symbol_id, :timeout)
+        widened(symbol_id, :timeout).with(dependencies: inner.dependencies.to_a - [symbol_id])
+      end
+
+      def own_trail(depth, alone: false)
+        Inference::Trail.new(budget: Inference::Budget.new(MAX_STEPS), max_depth: depth, alone: alone)
       end
 
       # A gem's method is read once, within its own allowance, and whatever
@@ -130,7 +172,7 @@ module Ovallsp
           widened(symbol_id, :complete)
         end
         outer.budget.library.give_back(inner.budget.remaining) if inner.budget.remaining.positive?
-        summary = summary.with(status: :complete, dependencies: [])
+        summary = summary.with(status: :complete, dependencies: [], settled: true)
         if inner.status == :recursive_widened
           @summary_store.offer(summary)
         else
@@ -146,7 +188,7 @@ module Ovallsp
 
       def widened(symbol_id, status)
         MethodSummary.new(symbol_id: symbol_id, return_type: Types::UNKNOWN, dependencies: [], confidence: :low,
-                          generation: @summary_store.generation, status: status)
+                          generation: @summary_store.generation, status: status, settled: false)
       end
 
       def summarize_method(symbol_id, trail)
@@ -171,9 +213,9 @@ module Ovallsp
       def summary_of(symbol_id, trail, types, certain:, frames: [])
         type = Types.join(types)
         MethodSummary.new(
-          symbol_id: symbol_id, answer: type, return_type: Types.substitute(type, {}), dependencies: trail.dependencies.uniq - [symbol_id],
+          symbol_id: symbol_id, answer: type, return_type: Types.substitute(type, {}), dependencies: trail.dependencies.to_a - [symbol_id],
           confidence: certain && !Types.uncertain?(type) && trail.status == :complete ? :high : :low,
-          generation: @summary_store.generation, status: trail.status,
+          generation: @summary_store.generation, status: trail.status, settled: !trail.unsettled?,
           yields: yielded(frames), variable_writes: written(frames)
         )
       end

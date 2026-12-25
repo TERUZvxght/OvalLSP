@@ -44,6 +44,13 @@ RSpec.describe "diagnostics on the code gems are written in" do
       Order.singleton_class.attr_accessor :table
       Order.table = "orders"
     SOURCE
+    "a file opened with `open`, which the signature calls an IO" => <<~'SOURCE',
+      class Lock
+        def initialize(path) = @file = open(path, "w")
+        def take = @file.flock(File::LOCK_EX)
+      end
+      open("a") { |file| file.flock(File::LOCK_SH) }
+    SOURCE
     "names defined from outside that cannot be read" => <<~'SOURCE',
       class Order
       end

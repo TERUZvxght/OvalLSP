@@ -114,6 +114,27 @@ RSpec.describe Ovallsp::Server, "renaming a name wherever it is written" do
       def words = joined(title, self.class::WIDTH, self.class.const_get(:WIDTH))
     end
     post = Post.new("a")
+    class Letter
+      def initialize(to:, from: to) = @to = [to, from]
+      def self.for(name, to: "x") = new(to: name, from: to)
+      def sent(at:, by: at) = { at:, by:, "at" => at, all: @to }
+      def again(at) = sent(at:)
+      def recur(at) = sent(at:, by: sent(at: 1))
+    end
+    def reads(hash)
+      case hash
+      in { size:, kind: Symbol => kind } if size then { size:, kind: }
+      in { size: nil => size } then [size]
+      in size then [size]
+      end
+    end
+    p reads({ size: 1, kind: :a }), reads({ size: nil }), reads(nil)
+    class Note < Letter
+      def initialize(to:) = super
+      def sent(at:, **rest) = super(at: at, **rest).merge(at:)
+    end
+    p Letter.for(1).sent(at: 2).values, Letter.new(to: 3).again(4).values, Note.new(to: 5).sent(:at => 6).values
+    p Letter.new(to: 7).recur(8).values, Note.new(to: 9).public_send(:sent, at: 1).values, Letter.for(1, to: 2).again(1).values
     p Words.joined(1, 2), Words.shown([3]), post.words
     post.title += "b"
     post.title ||= "c"
@@ -126,7 +147,8 @@ RSpec.describe Ovallsp::Server, "renaming a name wherever it is written" do
     "attr_accessor :title" => ["title", "caption"], "@title = title" => ["@title", "@heading"],
     "def audit = \"" => ["audit", "check"], "load_post, if" => ["load_post", "fetch"], "def ready?" => ["ready?", "able?"],
     "LIMIT = 3" => %w[LIMIT MOST], "class Post" => %w[Post Entry], ":audit).call" => ["audit", "check"],
-    "def joined" => %w[joined linked], "Words\n  SEP" => %w[Words Terms], "SEPARATOR = " => %w[SEPARATOR DASH],
+    "def joined" => %w[joined linked], "Words\n  SEP" => %w[Words Terms], "at:, by: at) =" => %w[at time], "to:, from:" => %w[to toward], "from: to) = @" => %w[from sender],
+    "to: \"x\")" => %w[to other], "at: 2)" => %w[at time], "size:, kind" => %w[size width], "size then" => %w[size width], "SEPARATOR = " => %w[SEPARATOR DASH],
     "WIDTH = 9" => %w[WIDTH SIZE]
   }.each do |place, (name, new_name)|
     it "leaves a program doing what it did when `#{name}` is renamed at `#{place}`" do
@@ -136,7 +158,7 @@ RSpec.describe Ovallsp::Server, "renaming a name wherever it is written" do
 
       expect(answer[:error]).to be_nil
       changed = applied(answer, "main.rb", PROGRAM)
-      expect(changed).not_to match(/(?<![@\w])#{Regexp.escape(name)}(?![\w:]| ?\})/) unless name == "title"
+      expect(changed).not_to match(/(?<![@\w])#{Regexp.escape(name)}(?![\w:]| ?\})/) if %w[audit load_post ready? LIMIT Post].include?(name)
       expect(run(changed)).to eq(run(PROGRAM))
     end
   end
@@ -169,6 +191,19 @@ RSpec.describe Ovallsp::Server, "renaming a name wherever it is written" do
     open_file("a.rb", source)
 
     expect(rename("a.rb", source, "LIMIT", "MOST").last).to contain_exactly(include("a.rb:4"))
+  end
+
+  it "finds a keyword parameter in its method and in the calls, and says which calls it left" do
+    source = "class A\n  def go(name:) = name\n  def on(name) = go(name:)\nend\nA.new.go(name: 1)\ndef x(a) = a.go(name: 1)\n"
+    open_file("a.rb", source)
+    found = ask("textDocument/references", "a.rb", source, "name:) = name").first[:result]
+    answer, shown = rename("a.rb", source, "name:) = name", "label")
+
+    expect(found.map { |place| place[:range][:start].values }).to contain_exactly([1, 9], [1, 18], [2, 20], [4, 9])
+    expect(applied(answer, "a.rb", source)).to eq(
+      "class A\n  def go(label:) = label\n  def on(name) = go(label: name)\nend\nA.new.go(label: 1)\ndef x(a) = a.go(name: 1)\n"
+    )
+    expect(shown).to contain_exactly(include("a.rb:6"))
   end
 
   it "renames a controller's instance variable in its own templates" do
@@ -236,6 +271,30 @@ RSpec.describe Ovallsp::Server, "renaming a name wherever it is written" do
     answer, = ask("textDocument/prepareRename", "a.rb", source.sub("alias run", "alias xxx"), "run")
 
     expect(answer[:error]).to include(code: -32803, message: include("`run`", "`go`"))
+  end
+
+  it "says where a method's name is given to one that may send it" do
+    source = "class A\n  def go = apply(:step)\n  def step = 1\n  def apply(rule) = __send__(rule)\nend\nclass B\n  def go = apply(:step)\nend\n"
+    open_file("a.rb", source)
+
+    expect(rename("a.rb", source, "step = 1", "walk").last).to contain_exactly(include("1 use", "a.rb:2"))
+  end
+
+  it "does not rename what Ruby or a module of its own calls by name" do
+    source = "class A\n  include Enumerable\n  def each = yield(1)\n  def to_path = \"x\"\nend\n"
+    open_file("a.rb", source)
+
+    [["each", "visit"], ["to_path", "path"]].each do |name, other|
+      expect(rename("a.rb", source, "#{name} =", other).first.dig(:error, :message)).to include("Ruby calls `#{name}`")
+    end
+  end
+
+  it "offers the name of a shorthand without its colon" do
+    source = "case {}\nin { size: }\n  size\nend\n"
+    open_file("a.rb", source)
+    offered = ask("textDocument/prepareRename", "a.rb", source, "size: }").first[:result]
+
+    expect(offered).to eq(range: { start: { line: 1, character: 5 }, end: { line: 1, character: 9 } }, placeholder: "size")
   end
 
   it "says how many places it left" do

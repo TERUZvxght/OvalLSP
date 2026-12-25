@@ -208,27 +208,13 @@ end
                       "rewriting the use alone hands back a file that raises NameError"
   end
 
-  # **A keyword parameter's name is the method's interface, and Ruby has
-  # no spelling that separates the two.** `def m(by:)` binds a local
-  # named `by` *because* the keyword is `by`; there is no `def m(by: as
-  # factor)`. So renaming the local necessarily renames the keyword
-  # every caller passes, which is not the edit the user asked for and
-  # not one any caller would be given.
-  #
-  # The parser therefore records no binding site for it -- and that on
-  # its own left the worse answer, not the safe one: the body was
-  # rewritten and the signature left, exactly the file-that-does-not-run
-  # shape. Refusing is the answer, and the planner asks a question it
-  # can always answer: **do I know where this local is bound?** A local
-  # with no write among its occurrences has a binding site this engine
-  # cannot see, whatever the reason, and rewriting the rest of it is
-  # never right.
-  it "refuses to rename a keyword parameter rather than rewriting half of it" do
+  # A block's callers cannot be told, so what they write cannot be changed.
+  it "refuses to rename a block's keyword parameter rather than rewriting half of it" do
     input =
-      did_open("file:///kw.rb", "def m(by:)\n  by * 2\nend\n") +
+      did_open("file:///kw.rb", "take { |by:| by * 2 }\n") +
       frame(
         jsonrpc: "2.0", id: 1, method: "textDocument/rename",
-        params: { textDocument: { uri: "file:///kw.rb" }, position: { line: 1, character: 2 },
+        params: { textDocument: { uri: "file:///kw.rb" }, position: { line: 0, character: 12 },
                   newName: "factor" }
       ) +
       frame(jsonrpc: "2.0", method: "exit", params: nil)
@@ -237,7 +223,7 @@ end
 
     changes = sent_messages.first[:result]&.dig(:changes)
     expect(changes.to_h.values.flatten).to be_empty,
-                                           "rewriting the body alone leaves a method that raises NameError"
+                                           "rewriting the body alone leaves a block that raises NameError"
   end
 
   # A local has no declaration: what says where it is written is the
@@ -556,12 +542,12 @@ end
   # The CONTROL is the second rename in the same session: an ordinary
   # parameter must still come back with its edits, so an example that
   # merely asserted "no error" could not pass by refusing everything.
-  it "refuses a keyword parameter with a stated reason, not an internal error" do
+  it "refuses a block's keyword parameter with a stated reason, not an internal error" do
     warnings = []
     allow(logger).to receive(:warn) { |message| warnings << message }
 
     input =
-      did_open("file:///kw.rb", "def m(by:)\n  by * 2\nend\n") +
+      did_open("file:///kw.rb", "take { |by:|\n  by * 2\n}\n") +
       did_open("file:///pos.rb", "def g(arg)\n  arg + 1\nend\n") +
       frame(
         jsonrpc: "2.0", id: 1, method: "textDocument/rename",
@@ -593,7 +579,7 @@ end
   # followed answered nothing.
   it "does not offer a rename box where the rename itself will refuse" do
     input =
-      did_open("file:///kw.rb", "def m(by:)\n  by * 2\nend\n") +
+      did_open("file:///kw.rb", "take { |by:|\n  by * 2\n}\n") +
       did_open("file:///pos.rb", "def g(arg)\n  arg + 1\nend\n") +
       frame(
         jsonrpc: "2.0", id: 1, method: "textDocument/prepareRename",
