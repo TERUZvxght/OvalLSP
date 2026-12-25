@@ -10,7 +10,10 @@ module Ovallsp
     # that's Semantic::ReferenceResolver's job, once every file's
     # declarations are known.
     #
-    # - kind: :constant, :local_variable, :ivar, :cvar, or :method_call
+    # - kind: :constant, :local_variable, :ivar, :cvar, or :method_call; and
+    #   for a name written some other way than by using it, :method_name
+    #   (`map(&:name)`, `before_action :go`), :constant_name
+    #   (`private_constant :LIMIT`), and :super
     # - name: raw name as written (no lexical-scope constant resolution —
     #   same "動的解決はしない" boundary AncestorFact already draws)
     # - location: the reference's own LSP range
@@ -29,7 +32,9 @@ module Ovallsp
     #   raw constant name String for `Foo.bar`-shaped calls, or a
     #   `{ position: }` Hash (an LSP position, the exact spot
     #   ReferenceResolver should query for the receiver expression's own
-    #   type) for anything else. `nil` for every other kind.
+    #   type) for anything else. `{ yielded_to: }` is the range of the
+    #   symbol in `&:name`, sent to whatever the method yields. `nil` for
+    #   every other kind.
     # - lexical_nesting: the real Ruby `Module.nesting` at this reference's
     #   position, innermost first (e.g. `["::Api::Bar", "::Api"]` for a
     #   reference inside `module Api; class Bar; ...; end; end`'s own

@@ -1863,6 +1863,169 @@ answers "does this tree differ from its revision", not "did these two
 runs differ from each other".
 
 
+## 024.28 Rename refuses on a macro-declared method rather than editing it
+
+```yaml
+status: fixed
+released-in: 0.5.0
+kind: defect
+user-visible: yes
+target: 1.0.0
+```
+
+**Area:** `core/lib/ovallsp/rename/planner.rb`
+(`#uneditable_declaration`), `core/lib/ovallsp/index/declaration.rb`
+
+`attr_accessor :name` declares `name` and `name=` at a symbol argument.
+0.1.14 emitted a `WorkspaceEdit` that renamed every call site and left
+the declaration behind, producing a file that does not run; 0.1.15
+refuses instead, which is what `#prepare`'s own comment had always
+claimed happened.
+
+The reason reaches the Core log only. `prepare` answers `null`, so the
+editor shows its own "cannot be renamed" message and never asks for the
+edit; nothing in this codebase sends `window/showMessage`. The W4 row's
+E2E example calls `textDocument/rename` directly and asserts an empty
+edit set, so the refusal is verified and the *explanation* is not.
+
+**This entry's Direction was wrong, and 0.2.16 tried it.** It read: give
+the declaration a `name_location` covering its symbol argument "so
+`attr_reader :name` can be rewritten to `attr_reader :title`", with the
+`name=`/`name` asymmetry named as the hard half. `024.27` gave every
+macro declaration exactly that `name_location`, and the rewrite is still
+the wrong edit — for three of the five macro families that reach
+`#add_generated_method` (`attr_*`, `enum`, `delegate`, against `scope`
+and `define_method`), and for a
+reason the asymmetry only hints at. **The macro's argument is source the
+macro reads, not this method's identifier**, and rewriting it changes
+whatever else that argument feeds:
+
+- `attr_reader :name` reads `@name`. Rewriting the token gives a reader
+  of `@title`, which nothing in the class assigns. Run on ruby 3.4.10:
+
+      class W
+        def initialize = @name = "n"
+        attr_reader :title      # renamed from :name by hand
+      end
+      p W.new.title             # => nil
+      p W.instance_methods(false)  # => [:title]
+
+  That is worse than 0.1.14's failure, not better: the file still runs
+  and answers `nil`. Section 0 ranks a wrong answer below no answer.
+- `attr_accessor :name` declares `name` *and* `name=` from one token.
+  Run on ruby 3.4.10, and pasted as it prints rather than as it reads —
+  the order is the interpreter's, and an earlier draft of this entry
+  tidied it into `[:name, :name=]`, which is the class of quiet
+  inaccuracy the "paste the session" rule exists to catch:
+
+      $ ruby -e 'class W; attr_accessor :name; end; p W.instance_methods(false)'
+      [:name=, :name]
+
+  One edit renames two methods while the plan holds one symbol's call
+  sites, so every `w.name = x` breaks and nothing in the plan says so.
+- `enum status: { active: 0 }` — **`active` is the label, not the
+  stored value.** An earlier draft of this entry said "the *stored*
+  value", and eight files and both languages repeated it. Driven
+  against `activerecord 8.1.3.1` on ruby 3.4.10, over a sqlite3
+  database in a `Dir.mktmpdir`:
+
+      create_table(:orders) { |t| t.integer :status }
+      class Order < ActiveRecord::Base
+        enum :status, { active: 0, archived: 1 }
+      end
+      o = Order.create!(status: :active)
+      p Order.statuses   # => {"active" => 0, "archived" => 1}
+      p o.status         # => "active"
+      p Order.connection.select_value("select status from orders")  # => 0
+
+  The column holds `0`; `active` is the label mapped onto it. The
+  refusal is still right, and for a *larger* reason than the draft
+  gave: rewriting the label renames three things besides the
+  predicate. Re-run with the label spelled `live` instead:
+
+      p Order.statuses            # => {"live" => 0, "archived" => 1}
+      p Order.respond_to?(:active)  # => false
+      p Order.respond_to?(:live)    # => true
+
+  — the scope, the `statuses` key, and what the attribute reads back.
+- `delegate :name, to: :company` calls `company.name`. Run with
+  `activesupport 8.1.3.1` on ruby 3.4.10:
+
+      require "active_support/all"
+      class Company; def name = "acme"; end
+      class Order
+        attr_reader :company
+        def initialize = @company = Company.new
+        delegate :nickname, to: :company   # the same line, name rewritten
+      end
+      Order.new.nickname
+      # => NoMethodError: undefined method 'nickname' for an instance of Company
+
+  **This paragraph said "under `prefix: true` the token is not even a
+  substring of the generated name", and that is false.** `prefix:`
+  prepends, so the token is always the tail. It was written as prose in a
+  bullet list, believed for a review round, and caught by the round
+  after — which is the second false claim in the same rewritten list, and
+  the trigger for `024.220`'s session checker. Written as a session now,
+  so something re-runs it:
+
+      $ ruby -e '
+      gem "activesupport"
+      require "active_support/all"
+      class Company; def name = "acme"; end
+      class Order
+        def company = Company.new
+        delegate :name, to: :company, prefix: true
+      end
+      p Order.instance_methods(false).sort
+      p "company_name".include?("name")
+      '
+      # => [:company, :company_name]
+      # => true
+      # ruby 3.4.10, activesupport 8.1.3.1
+
+  Which does not change the conclusion — the token still names the
+  *target's* method and rewriting it still breaks the delegation — only
+  the reason given for it.
+
+**So refusing is the end state for `attr_*`, `enum` and `delegate`**, and
+0.2.16 makes the refusal say so. It had been claiming "there is no
+identifier token to rewrite", which `024.27` made false; it now names the
+argument's own position — `2:18` rather than the macro call's `2:3` on
+`attr_accessor :name` — and says that rewriting it is not the same edit
+as renaming the method.
+
+**What is still open is narrow, and it is not what this entry used to
+say.** Two shapes remain where the token *is* exactly the method's name
+and nothing else depends on its spelling:
+
+- `scope :recent, -> { … }` — the lambda never names the scope.
+- `define_method(:calc) { … }` — the block never names the method.
+
+Both are refused with the rest, and the reason is structural rather than
+deliberate: `Rename::Planner` keys the refusal on
+`Declaration#origin == :generated`, which is the same value for every
+macro. Nothing reaching the planner says which one produced the
+declaration, so it cannot separate the two shapes it could safely edit
+from the three it must not.
+
+**Direction:** carry that distinction on the declaration — whether its
+`name_location` is an *exact* spelling of the method's name and the only
+method that token declares — and let rename edit in place where it is.
+`Declaration#origin` is the wrong carrier (`:generated` is a contract
+three documents state); a separate field set at record time, where the
+macro is known, is the shape. Deliberately **not** done in 0.2.16:
+enabling rename for two macros is a new capability row, its E2E example,
+two READMEs and two site pages, and the change set was a correction.
+Retargeted from 0.2.16 to 0.3.0 for that reason.
+
+
+
+**Retargeted to 0.4.0 in 0.3.0's closing sweep.** Refusing is already
+the right answer; what this entry wants is the *reason* reaching the
+user, and nothing here sends `window/showMessage` yet.
+
+**Retargeted to 1.0.0.** 誤ったコード書き換えを防ぐ安全側の拒否動作（仕様通りの沈黙）であり、マクロ展開とメタプログラミング対応基盤を整える 1.0.0 で扱う。
 ## 024.29 Two features were written for 0.1.15 and cut from it
 
 ```yaml

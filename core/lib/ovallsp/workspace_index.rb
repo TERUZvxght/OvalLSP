@@ -234,6 +234,8 @@ module Ovallsp
       @mutex.synchronize { @summaries[uri] }
     end
 
+    def own_summaries = @mutex.synchronize { @summaries.reject { |uri, _| @library_uris.include?(uri) }.values }
+
     def library?(uri) = @mutex.synchronize { @library_uris.include?(uri) }
 
     # The classes the workspace itself declares or reopens.
@@ -364,28 +366,11 @@ module Ovallsp
       @mutex.synchronize { resolve_type_symbol_locked(name)&.name }
     end
 
-    # **The identity, not a projection of it.** `#resolve_type_name` and
-    # `#type_kind` each answer with one field of the SymbolId this finds,
-    # and a caller that wants the whole thing asks here instead of asking
-    # twice and inventing the fields neither returns. There is no owner
-    # to invent: a class written inside a `module` body is declared under
-    # that module, and the `nil` a rebuilt id had to supply for it named
-    # nothing the index holds -- so `#declarations_with_uri` answered
-    # zero, and prepareRename, which has only declarations to go on until
-    # something has rebuilt the reference index, refused the class while
-    # offering the compact spelling of the same thing (`024.244`).
-    #
-    # `nesting` is asked first, for the reason `#nested_type_name` gives:
-    # a bare name written inside a namespace means that namespace's
-    # class, and `#resolve_type_symbol_locked` behind it is a
-    # workspace-wide pick that cannot know that. Without it, handing back
-    # a *declared* id turned an already wrong answer into a confidently
-    # wrong one -- renaming one of two same-named classes in different
-    # namespaces rewrote both `class` lines. Empty nesting (a use written
-    # at the top level, a rooted name) skips straight to the pick,
-    # exactly as before.
-    def resolve_type_symbol(name, nesting: [])
-      @mutex.synchronize { nested_type_symbol_locked(name, nesting) || resolve_type_symbol_locked(name) }
+    # The declared identity of a type, its owner included: a class written
+    # inside `module Api` is declared under `::Api`, and one written
+    # `class Api::Widget` under nothing.
+    def resolve_type_symbol(name)
+      @mutex.synchronize { resolve_type_symbol_locked(name) }
     end
 
     # The name `nesting` makes this bare name mean, or **nil when the
@@ -398,7 +383,7 @@ module Ovallsp
     # replaced was the one RBS could still answer for. Measured; the fix
     # for `024.103` shipped with this distinction and not without it.
     #
-    # Both readers go through `#nested_type_symbol_locked`, and it through
+    # It goes through `#nested_type_symbol_locked`, and that through
     # `#nesting_match`, so the lookup rule itself is in one place. (This
     # sentence named `#nesting_match` directly while this method inlined
     # the walk; the helper is the layer both readers now share.)

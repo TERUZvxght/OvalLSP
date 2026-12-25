@@ -227,10 +227,12 @@ settle. Everything it declines is listed under the non-goals below.
 
 | # | What the user does | What must happen | Status |
 |---|---|---|---|
-| W1 | Find All References on a workspace method | every call site, across files | PASS |
-| W2 | Rename a workspace method declared with `def` | every call site is rewritten | PASS |
+| W1 | Find All References on a workspace method | every call site, across files, and the places that name it without calling it: `before_action :name`, `map(&:name)`, `send(:name)`, `alias`, `super` | PASS |
+| W2 | Rename a workspace method declared with `def` | every call site is rewritten, with the places that only name it and every override of it | PASS |
 | W3 | Workspace symbol search | matching classes and methods | PASS |
-| W4 | Renames a method a macro declared (`attr_accessor`, `delegate`, …) | nothing is edited — the macro's argument is source the macro reads, not the method's name, so rewriting it also changes the ivar an `attr_*` reads, the second method `attr_accessor` declares, the label an `enum` uses for its scope and its stored mapping, or the method a `delegate` calls on its target. The editor shows its own refusal; the reason is logged, not surfaced (024.28) | PASS |
+| W4 | Renames what `attr_accessor`, `attr_reader` or `attr_writer` declares, from the macro, a call or the instance variable | the macro's word, the reader, the writer and the instance variable change together | PASS |
+| W10 | Renames what another macro declares (`delegate`, `enum`, …) | nothing is edited, and the editor says which macro and why: its argument means more than the method's name | PASS |
+| W11 | Renames a class that is found by its file's name, under `app/` | its file is renamed with it, and the directory of what it holds | PASS |
 | W5 | Opens the call hierarchy on a workspace method | its callers, across files, each with the range of the call inside the calling method | PASS |
 | W6 | Expands the outgoing side | the methods that method calls, each with the range of the call | PASS |
 | W7 | Renames a local that a method or block parameter declares | the declaration is rewritten with the uses — leaving it behind hands back a method that raises `NameError`, or one that silently answers something else where the body assigns before it reads. A *keyword* parameter is refused instead: its name is the method's interface, and rewriting it renames the keyword every caller passes (024.273) | PASS |

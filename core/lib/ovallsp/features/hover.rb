@@ -139,7 +139,7 @@ module Ovallsp
       end
 
       def constant_here(written)
-        name = Diagnostics::ConstantLookup.new(@context).resolve(written, nesting: @path.nesting)
+        name = Diagnostics::ConstantLookup.in(@context).resolve(written, nesting: @path.nesting)
         type = known(@analysis.type_at(@offset))
         name ? constant(name, type) : Card.new(type: type)
       end

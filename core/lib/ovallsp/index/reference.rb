@@ -46,10 +46,13 @@ module Ovallsp
     #   the parser records is recorded as a write, so a local with none
     #   has a binding site nothing can see, and rewriting the rest of it
     #   leaves a file that does not run (`024.273`).
+    # - by_name: whether what is written there is the symbol's own name. A
+    #   call through an alias, `super`, and `new` for `initialize` are
+    #   references that a rename must not touch.
     Reference = Data.define(:symbol_id, :location, :kind, :confidence, :origin, :receiver_type, :generation, :uri,
-                            :implicit_hash_value, :write) do
-      def initialize(implicit_hash_value: false, write: nil, **rest)
-        super(implicit_hash_value: implicit_hash_value, write: write, **rest)
+                            :implicit_hash_value, :write, :by_name) do
+      def initialize(implicit_hash_value: false, write: nil, by_name: true, **rest)
+        super(implicit_hash_value: implicit_hash_value, write: write, by_name: by_name, **rest)
       end
     end
   end

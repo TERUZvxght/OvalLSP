@@ -33,7 +33,7 @@ RSpec.describe "Ovallsp::Diagnostics::Engine when it cannot enumerate" do
 
   describe "whether a constant can be found" do
     def lookup(stack)
-      Ovallsp::Diagnostics::ConstantLookup.new(
+      Ovallsp::Diagnostics::ConstantLookup.in(
         Ovallsp::Diagnostics::SemanticContext.new(
           workspace_index: stack.workspace_index, hierarchy_index: stack.hierarchy_index,
           method_resolver: stack.method_resolver, local_inferencer: stack.local_inferencer,

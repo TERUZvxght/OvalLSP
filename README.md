@@ -111,13 +111,11 @@ verified per platform, is what 1.0.0 requires (024.R4).
 [^ivar]: Not where something the analysis cannot follow may assign it, such as
     `instance_variable_set` or another controller drawing the same view.
 
-[^rename]: A method a macro declared — `attr_accessor :name`,
-    `delegate :title, to: :author` — is refused rather than renamed. The
-    macro's argument is source the macro reads, not the method's name, so
-    rewriting it also changes the ivar an `attr_*` returns, the second
-    method `attr_accessor` declares, the label an `enum` uses for its
-    scope and its stored mapping, or the method a `delegate` calls on
-    its target (024.28).
+[^rename]: What a name is spelled with changes together: `attr_accessor`'s
+    methods and instance variable, a method and its overrides, and the
+    symbols that name it, as in `before_action :name`. What `delegate` or
+    `enum` declares is refused with the reason: their argument means more
+    than a method's name.
 
 [^doc]: Wherever a method, a class or a constant is named. In completion it
     is shown, with the signature, for the item you are looking at.

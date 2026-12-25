@@ -198,7 +198,7 @@ module Ovallsp
         { uri: @document.uri, range: Index::SourceLocation.to_range(location, @lines) }
       end
 
-      def constants = @constants ||= Diagnostics::ConstantLookup.new(@context)
+      def constants = @constants ||= Diagnostics::ConstantLookup.in(@context)
     end
   end
 end

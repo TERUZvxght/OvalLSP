@@ -397,6 +397,9 @@ module Ovallsp
 
       VIEW_PATH_PATTERN = %r{app/views/(?<dir>.+)/(?<action>[^/.]+)\.[^/]*\.erb\z}
 
+      # The controller a template's instance variables come from, or nil.
+      def owner_of(view_uri) = erb_view?(view_uri) ? view_action_context(view_uri)&.fetch(:owner) : nil
+
       def view_action_context(view_uri)
         path = UriUtil.to_path(view_uri) || view_uri
         match = VIEW_PATH_PATTERN.match(path)

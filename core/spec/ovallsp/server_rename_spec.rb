@@ -240,18 +240,8 @@ end
                                            "rewriting the body alone leaves a method that raises NameError"
   end
 
-  # **prepareRename warms the reference index, and did not.**
-  # `#references_result` and `#rename_result` both call
-  # `#ensure_reference_index_current`; this did not, so with the index
-  # cold -- its state until the user has run Find All References or an
-  # actual rename, and again after every edit that bumps the generation
-  # -- `Rename::Planner#locations_for` saw declarations only. A local
-  # has none, so the editor refused the rename box at a position where
-  # `textDocument/rename` would have worked. `024.245`.
-  #
-  # Not the same trade as `documentHighlight`, which deliberately leaves
-  # it cold: highlights are asked on every cursor move, and this is
-  # asked once, when the user presses F2.
+  # A local has no declaration: what says where it is written is the
+  # reference index, which is empty until something is asked of it.
   it "warms the reference index, so a local can be renamed without a rehearsal" do
     input =
       did_open("file:///cold.rb", "def m\n  value = 1\n  value\nend\n") +
@@ -588,9 +578,8 @@ end
     build_server(input).run
 
     refusal, control = sent_messages
-    expect(refusal[:error]).to be_nil
-    expect(refusal[:result]).to be_nil
-    expect(warnings.join("\n")).to include("binding site")
+    expect(refusal[:error]).to include(code: -32803, message: include("keyword parameter"))
+    expect(warnings.join("\n")).to include("keyword parameter")
 
     # CONTROL: a positional parameter renames, declaration and use.
     expect(control[:error]).to be_nil

@@ -71,6 +71,7 @@
 "core/lib/ovallsp/io/framed_reader.rb#fill_buffer": surfaces
 "core/lib/ovallsp/local_inferencer.rb#scope_at": "contained: the partial scope captured so far, which is a subset and never a wrong binding"
 "core/lib/ovallsp/local_inferencer.rb#infer_at": "contained: answers Types::UNKNOWN, the engine's own three-valued not-knowing, which no caller can assert from"
+"core/lib/ovallsp/local_inferencer.rb#yielded_to": "contained: nil is a receiver that is not known, and a name sent to one refers to nothing"
 "core/lib/ovallsp/local_inferencer.rb#infer_span": "contained: Types::UNKNOWN, this engine's own not-knowing, and the one caller declines to report on it (024.226)"
 "core/lib/ovallsp/local_inferencer.rb#infer_ivars_for_method_node": "contained: falls back to the initial env, a subset of what a full walk would find"
 "core/lib/ovallsp/local_inferencer.rb#method_nodes": "contained: an empty map means no method bodies to walk, so nothing is inferred"
@@ -116,7 +117,8 @@
 "core/lib/ovallsp/server.rb#run[2]": "surfaces: a malformed frame is logged and the settled analysis drained before the loop continues"
 "core/lib/ovallsp/server.rb#shutdown_background_tasks": "contained: teardown; a thread that will not stop cannot make an answer wrong"
 "core/lib/ovallsp/server.rb#shutdown_background_tasks[2]": "contained: same"
-"core/lib/ovallsp/server.rb#dispatch": "surfaces: `#handle_dispatch_error` sends the client a JSON-RPC error and logs it"
+"core/lib/ovallsp/server.rb#dispatch": surfaces
+"core/lib/ovallsp/server.rb#dispatch[2]": "surfaces: `#handle_dispatch_error` sends the client a JSON-RPC error and logs it"
 "core/lib/ovallsp/server.rb#reindex": surfaces
 "core/lib/ovallsp/server.rb#publish_diagnostics": surfaces
 "core/lib/ovallsp/server.rb#publish_diagnostics[2]": surfaces
@@ -127,7 +129,7 @@
 "core/lib/ovallsp/server.rb#run_ancestry_questions": surfaces
 "core/lib/ovallsp/server.rb#run_ancestry_questions[2]": surfaces
 "core/lib/ovallsp/server.rb#current_observation_fingerprint": "contained: nil means recompute rather than reuse, which costs time and never an answer"
-"core/lib/ovallsp/server.rb#ensure_reference_index_current": surfaces
+"core/lib/ovallsp/server.rb#resolve_references_named": surfaces
 "core/lib/ovallsp/server.rb#start_cold_index": surfaces
 "core/lib/ovallsp/server.rb#build_cache_store": surfaces
 "core/lib/ovallsp/server.rb#build_cache_store[2]": surfaces
@@ -174,7 +176,6 @@
 "core/lib/ovallsp/signatures/environment.rb#stdlib_library_names": "contained: an empty list is core-only, which is exactly what shipped before 024.321 and is the safe direction -- it can lose answers, never widen what may be asserted"
 "core/lib/ovallsp/signatures/environment.rb#assertable_roots": "contained: nil makes #declared_outside_stdlib? answer nil, so every asserting reader declines rather than guessing at provenance"
 "core/lib/ovallsp/diagnostics/engine.rb#names_guarded_by_respond_to": "surfaces: nil, and `#unknown_method_findings` returns [] on it -- enumerating is what decides whether to assert, so a failure to enumerate declines the whole check rather than reporting every guarded call"
-"core/lib/ovallsp/rename/planner.rb#inherited_owners": "contained: an empty chain is the owner-only answer this had before 024.326 -- a failure here can only refuse fewer renames, never rewrite one wrongly, and the refusals it would lose are the ones a hierarchy nobody could walk could not have justified"
 "core/lib/ovallsp/signatures/environment.rb#assertably_declared?": "contained: false reads as 'only a library declares it', which holds the asserting readers where they were before 024.321 -- a failure here narrows what may be asserted and cannot widen it"
 "core/lib/ovallsp/signatures/environment.rb#declaration_paths": "contained: an empty list reads as 'no assertable declaration', which holds the asserting readers where they were before 024.321 -- a failure here narrows what may be asserted and cannot widen it"
 "core/lib/ovallsp/signatures/environment.rb#reopening_of_a_core_type?": "contained: false keeps the member, which is the pre-024.321 answer -- a failure here can only leave an answer in place, never invent an absence"
@@ -194,6 +195,7 @@
 "core/lib/ovallsp/inference/file_analysis.rb#with_trail": "contained: the body that ran out of budget stays unevaluated, and every node of it answers Unknown"
 "core/lib/ovallsp/inference/file_analysis.rb#with_trail[2]": "contained: as above, and #failures keeps the exception for whoever asks why"
 "core/lib/ovallsp/interpreter.rb#defines?": "contained: NameError is Ruby's own answer that nothing is defined there"
+"core/lib/ovallsp/interpreter.rb#loaded": "contained: as above, and what is not loaded is only not vouched for"
 "core/lib/ovallsp/library/bodies.rb#read": "contained: a file that is gone has no bodies, and a method without one is typed Unknown"
 "core/lib/ovallsp/library/gem_reader.rb#summarize": "contained: the gem is then marked as not fully read, and nothing is reported missing from it"
 "core/lib/ovallsp/library/loader.rb#work_through": "contained: the worker has gone, and the gems it did not finish are reported as not read"

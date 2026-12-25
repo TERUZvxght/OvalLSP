@@ -17,7 +17,11 @@ module Ovallsp
     # Shared between threads: a hover and a diagnostics run may ask the
     # same analysis at the same time.
     class FileAnalysis
-      Definition = Struct.new(:node, :frame, :state)
+      # `writes` is what an earlier reading of it assigned, which stands
+      # for it while it is read again.
+      Definition = Struct.new(:node, :frame, :state, :writes) do
+        def waiting? = %i[unread again].include?(state)
+      end
       ScopeEntry = Data.define(:from, :to, :env, :frame)
 
       # Nodes whose value is nothing a reader standing on them means.
@@ -62,6 +66,13 @@ module Ovallsp
         @monitor.synchronize do
           prepare_all
           @calls[node]
+        end
+      end
+
+      def receiver_of_span(start_offset, end_offset)
+        @monitor.synchronize do
+          prepare_all
+          @calls[node_spanning(start_offset, end_offset)]&.first
         end
       end
 
@@ -121,9 +132,9 @@ module Ovallsp
         each_definition(owner, singleton) do |definition|
           next unless definition.node.slice.include?(name)
 
-          @trail.status = :recursive_widened if definition.state == :reading
-          read(definition)
-          types = definition.frame.variable_writes[key]
+          read(definition) if definition.state == :unread
+          @trail.status = :recursive_widened if definition.writes.nil?
+          types = (definition.writes || definition.frame.variable_writes)[key]
           yield types.dup if types
         end
         class_body_writes(owner, singleton) { |writes| yield writes[key].dup if writes[key] }
@@ -162,14 +173,14 @@ module Ovallsp
 
       def prepare(offset)
         start
-        while (definition = @definitions.find { |d| d.state == :unread && covers?(d.node, offset) })
+        while (definition = @definitions.find { |d| d.waiting? && covers?(d.node, offset) })
           read(definition)
         end
       end
 
       def prepare_all
         start
-        while (definition = @definitions.find { |d| d.state == :unread })
+        while (definition = @definitions.find(&:waiting?))
           read(definition)
         end
       end
@@ -186,16 +197,21 @@ module Ovallsp
         end
       end
 
+      # A method read while something it reads was still being worked out
+      # has seen part of the answer, so what it shows is read once more.
       def read(definition)
-        return unless definition.state == :unread
-
+        first = definition.writes.nil?
         definition.state = :reading
+        definition.frame.variable_writes.clear
+        partial = false
         with_trail do |trail|
           known = ParameterTypes.declared(@services.signatures, symbol_of(definition), definition.node.parameters)
           evaluator(trail, definition.frame).eval_method(definition.node, parameter_types: known)
+          partial = trail.status == :recursive_widened
         end
       ensure
-        definition.state = :read
+        definition.writes = definition.frame.variable_writes.dup
+        definition.state = partial && first ? :again : :read
       end
 
       def symbol_of(definition)

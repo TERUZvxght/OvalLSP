@@ -39,7 +39,9 @@ module Ovallsp
       # Ruby takes more than the signatures it ships with say.
       TAKES_MORE_THAN_DECLARED = [
         %w[Time local], %w[Time mktime], %w[Time gm], %w[Time utc], %w[Thread each_caller_location],
-        %w[DateTime new_offset]
+        %w[DateTime new_offset], %w[Socket accept_loop], %w[Socket tcp], %w[Socket tcp_server_sockets],
+        %w[Pathname initialize], %w[File join], %w[Gem bin_path],
+        %w[RBS::Unnamed::ENVClass replace], %w[RBS::Unnamed::ENVClass update], %w[RBS::Unnamed::ENVClass merge!]
       ].freeze
       ARITHMETIC = %w[+ - * / % ** & | ^ < > <= >= <=> divmod fdiv].freeze
 
@@ -64,6 +66,7 @@ module Ovallsp
         @tested_names = collector.tested_names
         @asked_names = collector.asked_names
         @refined = collector.refined
+        @tested_values = collector.tested_values
         collector.sites.flat_map { |site| check(site) } + undefined_names(collector.bare_names)
       end
 
@@ -76,7 +79,8 @@ module Ovallsp
         return [] if @macros.include?(range) || site.rescued || @tested_names.include?(name) || ALWAYS_THERE.include?(name)
         on_self = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
         return [] if !on_self && @asked_names.include?(name)
-        return [] if on_self && (!site.self_known || @guarded.call(name, range[:start][:line]))
+        return [] if on_self && (!self_known?(site, name) || @guarded.call(name, range[:start][:line]))
+        return [] if @tested_values.include?(node.receiver&.slice)
 
         receiver = node.safe_navigation? ? Types.remove_nil(site.receiver) : site.receiver
         return [] if receiver.nil?
@@ -94,6 +98,16 @@ module Ovallsp
 
         shape = verdicts.length == 1 ? misuse(site, verdicts.first) : []
         shape.empty? && possibly_nil?(receiver) ? on_nil(node, name) : shape
+      end
+
+      # A lambda is often run as something else -- a callback, a scope --
+      # so in one only a name that nothing at all defines is wrong.
+      def self_known?(site, name)
+        return site.self_known unless site.self_known == :lambda
+
+        !Types.class_object?(site.receiver) && %i[instance_method singleton_method].all? do |kind|
+          @context.workspace_index.method_owners(name, kind: kind).empty?
+        end
       end
 
       def possibly_nil?(receiver)
@@ -148,7 +162,9 @@ module Ovallsp
         # Rails' times answer `is_a?(Time)` and more methods than one.
         return :unknown if bare(nominal.name) == "Time" && @context.workspace_index.type_kind("::ActiveSupport::TimeWithZone")
         return by_model(nominal, name, singleton) if record?(nominal.name)
-        return :unknown if Interpreter.method?(bare(nominal.name), name, singleton: singleton) || elsewhere?(nominal, name, singleton)
+        return :unknown if chain.any? { |owner, on_singleton| Interpreter.method?(bare(owner), name, singleton: on_singleton) } ||
+                           @context.method_resolver.alias_target(nominal, name, singleton: singleton) ||
+                           elsewhere?(nominal, name, singleton)
 
         enumerable?(nominal, singleton) || absent_from_application?(nominal, name, singleton) ? :absent : :unknown
       end
@@ -251,7 +267,7 @@ module Ovallsp
         return :unknown unless initializer && enumerable?(nominal, false)
         # `Object`'s own, which takes nothing: whether that is all there is
         # shows only in a class whose source is here.
-        return :unknown if initializer.signature && core?(nominal) &&
+        return :unknown if initializer.signature && (core?(nominal) || chain.any? { |owner, _| reopened?(owner) }) &&
                            (ROOTS.include?(bare(initializer.owner)) || !initializer.signature.direct)
 
         initializer.with(visibility: :public)
@@ -277,6 +293,15 @@ module Ovallsp
       # A class Ruby or its standard library defines is one any gem may
       # have added to, so its methods are known once the gems are.
       def core?(nominal) = @context.workspace_index.class_declarations(nominal.name).empty?
+
+      # The project's source adds to a class that is somebody else's.
+      def reopened?(owner)
+        name = bare(owner)
+        return false if ROOTS.include?(name)
+
+        name.start_with?("Gem::") || !Interpreter.loaded(name).nil? ||
+          (@context.signatures&.declares?(name) == true && !projects_own?(owner))
+      end
 
       def core_accounted_for? = @context.method_resolver.library_state == :complete && !@refined
 
@@ -384,7 +409,7 @@ module Ovallsp
 
         sites.filter_map do |site|
           name = site.node.name.to_s
-          next if @tested_names.include?(name) || site.rescued || top_level_name?(name)
+          next if @tested_names.include?(name) || site.rescued || !self_known?(site, name) || top_level_name?(name)
 
           finding("undefined-name", "undefined local variable or method `#{name}`", range_of(site.node))
         end
@@ -588,14 +613,14 @@ module Ovallsp
       # The calls of a document in source order, with what about their
       # surroundings changes the question.
       class SiteCollector < Prism::Visitor
-        attr_reader :sites, :tested_names, :asked_names, :refined, :bare_names
+        attr_reader :sites, :tested_names, :asked_names, :refined, :bare_names, :tested_values
 
         SELF_KEEPING = %i[
           each each_with_index each_with_object each_pair each_key each_value each_slice each_cons each_entry map
           flat_map collect filter_map select filter reject find detect find_all partition group_by sort_by min_by max_by
           sum reduce inject any? all? none? one? count times upto downto step loop tap then yield_self zip to_h
           transform_values transform_keys delete_if keep_if fetch sort uniq take_while drop_while index find_index
-          each_char each_line each_byte lambda proc open synchronize map! select! reject! chunk_while slice_when
+          each_char each_line each_byte open synchronize map! select! reject! chunk_while slice_when
           cycle reverse_each sum tally_by with_index with_object
         ].to_set.freeze
 
@@ -609,10 +634,15 @@ module Ovallsp
           @asked_names = Set.new
           @rescued = false
           @self_known = true
+          # Whether a `def` here is a method of something known.
+          @definer_known = true
+          # `row[:to]`, `user.owner`: what the file asks the class of.
+          @tested_values = Set.new
         end
 
         def visit_call_node(node)
           note_test(node)
+          note_tested_value(node.receiver) if %i[is_a? kind_of? instance_of?].include?(node.name)
           @refined ||= node.receiver.nil? && node.name == :using
           receiver, call = @analysis.call_at(node)
           @sites << Site.new(node: node, receiver: receiver, call: call, rescued: @rescued, self_known: @self_known) if call
@@ -638,7 +668,18 @@ module Ovallsp
           @rescued = before
         end
 
-        def visit_def_node(node) = node.receiver.is_a?(Prism::LocalVariableReadNode) ? in_type { super } : in_known_self { super }
+        def visit_case_node(node)
+          note_tested_value(node.predicate) if node.conditions.any? { |clause| clause.conditions.any? { |test| test.is_a?(Prism::ConstantReadNode) || test.is_a?(Prism::ConstantPathNode) } }
+          super
+        end
+
+        def visit_def_node(node)
+          return in_type { super } if node.receiver.is_a?(Prism::LocalVariableReadNode)
+
+          with_self(@definer_known) { super }
+        end
+
+        def visit_lambda_node(node) = with_self(@self_known && :lambda) { super }
         def visit_class_node(node) = in_type { super }
         def visit_module_node(node) = in_type { super }
         def visit_singleton_class_node(node) = in_type { super }
@@ -651,27 +692,42 @@ module Ovallsp
         private
 
         def in_type(&)
-          before = @top_level
+          before = [@top_level, @definer_known]
           @top_level = false
-          in_known_self(&)
+          @definer_known = true
+          with_self(true, &)
         ensure
-          @top_level = before
+          @top_level, @definer_known = before
         end
 
-        def in_known_self
+        def with_self(known)
           before = @self_known
-          @self_known = true
+          @self_known = known
           yield
         ensure
           @self_known = before
         end
 
-        def within_block(node)
-          before = @self_known
-          @self_known &&= SELF_KEEPING.include?(node.name)
-          yield
+        def within_block(node, &)
+          return yield if SELF_KEEPING.include?(node.name)
+          return with_self(@self_known && :lambda, &) if %i[lambda proc].include?(node.name)
+          return in_type { with_self(false, &) } if opens_class?(node)
+
+          before = @definer_known
+          @definer_known = false
+          with_self(false, &)
         ensure
-          @self_known = before
+          @definer_known = before unless before.nil?
+        end
+
+        # `Point = Struct.new(:x) do`, `Order.class_eval do`
+        def opens_class?(node)
+          %i[new define].include?(node.name) && %w[Class Module Struct Data].include?(node.receiver&.slice&.delete_prefix("::")) ||
+            (node.receiver && %i[class_eval class_exec module_eval module_exec].include?(node.name))
+        end
+
+        def note_tested_value(node)
+          @tested_values << node.slice if node.is_a?(Prism::CallNode)
         end
 
         # A file that asks whether something answers a name knows it may not.

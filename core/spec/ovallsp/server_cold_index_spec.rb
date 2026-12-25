@@ -161,7 +161,6 @@ RSpec.describe "Ovallsp::Server cold index (Task 008.5)" do
       generated_index = server.instance_variable_get(:@generated_method_index)
 
       expect(generated_index.fact_for(scope_symbol)).not_to be_nil
-      server.send(:ensure_reference_index_current)
       expect(reference_index.references(build_symbol)).not_to be_empty
     end
   end

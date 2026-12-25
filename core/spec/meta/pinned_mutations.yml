@@ -245,8 +245,8 @@
   example: "finds the call from the definition"
 - why: "024.230's decline on an Object receiver -- Object's surface is whatever the process has loaded, and judging it closed produced 25 false reports over the Rails corpus, every one of them a real Ruby method the signature set does not declare."
   file: core/lib/ovallsp/diagnostics/call_checker.rb
-  from: "Interpreter.method?(bare(nominal.name), name, singleton: singleton) || "
-  to: ""
+  from: "chain.any? { |owner, on_singleton| Interpreter.method?(bare(owner), name, singleton: on_singleton) } ||\n"
+  to: "\n"
   spec: spec/ovallsp/diagnostics/object_receiver_decline_spec.rb
   example: "says nothing about a method Ruby has that the signatures omit"
 - why: "024.41's requirement that the dot ends its line -- without it a caret just after the dot of an ordinary `a.b` suppresses that call's report, so a complete expression stops being checked while the caret rests in it."
@@ -661,11 +661,11 @@
   spec: spec/ovallsp/diagnostics/def_on_constant_spec.rb
   example: "declines a `def` nested inside a `def` on an unnameable receiver"
 - why: "024.244's nesting-first lookup -- picking a type identity workspace-wide when the reference was written inside a namespace, so a caret on one of two same-named classes answers about the other and renaming it rewrites both."
-  file: core/lib/ovallsp/workspace_index.rb
-  from: "      @mutex.synchronize { nested_type_symbol_locked(name, nesting) || resolve_type_symbol_locked(name) }\n"
-  to: "      @mutex.synchronize { resolve_type_symbol_locked(name) }\n"
-  spec: spec/ovallsp/server_rename_spec.rb
-  example: "renames only the same-named class the caret is actually inside"
+  file: core/lib/ovallsp/semantic/reference_resolver.rb
+  from: "place.constants.resolve(candidate.name.to_s, nesting: candidate.lexical_nesting)"
+  to: "place.constants.resolve(candidate.name.to_s, nesting: [])"
+  spec: spec/ovallsp/semantic/reference_resolver_spec.rb
+  example: "keeps a rooted constant reference rooted, whatever namespace it is written inside"
 - why: "024.251's module_owner reset -- leaving the flag that says the owner is a module set while the owner is gone, so a `def <local>.included` in a module body records a Concern class-methods edge the module does not have."
   file: core/lib/ovallsp/index/cref.rb
   from: "        in_method(singleton: false).with(owner: nil, module_owner: false, block_depth: block_depth + 1)\n"
@@ -680,7 +680,7 @@
   example: "resolves a bare name through the nesting, and answers nil where the nesting decides nothing"
 - why: "the shorthand takeover applied to whatever the implicit value is -- recording a `{ name: }` that stands for a *method* as a local variable, over a range that includes the colon."
   file: core/lib/ovallsp/parser_service.rb
-  from: "        unless value.is_a?(Prism::LocalVariableReadNode)\n          super\n          return\n        end\n\n"
+  from: "          @implicit = node\n          return super\n"
   to: ""
   spec: spec/ovallsp/parser_service_spec.rb
   example: "records one flagged site per shorthand, and leaves the ordinary sites alone"
@@ -713,7 +713,7 @@
   example: "F1: highlights every occurrence of a local, and not a same-named local elsewhere"
 - why: "the read/write/text split. A call site is a read; a local is a write or a read, from the flag the parser records. Flattening a call to Text drops the distinction the protocol carries."
   file: core/lib/ovallsp/server.rb
-  from: "      return 2 if candidate.kind == :method_call\n"
+  from: "      return 2 if %i[method_call method_name super].include?(candidate.kind)\n"
   to: "      return 1 if candidate.kind == :method_call\n"
   spec: spec/e2e/capabilities_spec.rb
   example: "F2: highlights a method's declaration and its call sites in the file"
@@ -726,7 +726,7 @@
 - why: "the capability's actual requirement. Warming the reference index here answers the same ranges and rebuilds O(workspace) on every cursor move, which is what the deferral note in server.rb said to watch for."
   file: core/lib/ovallsp/server.rb
   from: "      highlights = matching_candidate_highlights"
-  to: "      ensure_reference_index_current\n      highlights = matching_candidate_highlights"
+  to: "      @reference_index.references(symbol_id)\n      highlights = matching_candidate_highlights"
   spec: spec/e2e/capabilities_spec.rb
   example: "F1/F2: answers without rebuilding the workspace reference index"
 
@@ -917,11 +917,11 @@
   from: "        target = chain_alias_target(entries, method_name, singleton)\n"
   to: "        target = nil\n"
   spec: spec/ovallsp/semantic/alias_through_module_spec.rb
-  example: "does not report an alias whose target an included module declares"
-- why: "prepareRename warming the index it reads; without it a local is refused until Find References has been run once."
+  example: "resolves such an alias to the module's method"
+- why: "The index finding what it is asked about; without it nothing is ever referred to."
   file: core/lib/ovallsp/server.rb
-  from: "    def ensure_reference_index_current\n"
-  to: "      nil\n"
+  from: "Semantic::ReferenceIndex.new(on_demand: method(:find_references_named))"
+  to: "Semantic::ReferenceIndex.new"
   spec: spec/ovallsp/server_rename_spec.rb
   example: "warms the reference index, so a local can be renamed without a rehearsal"
 - why: "The private-member filter on a receiver-dot completion; without it 69 of 121 labels on a plain Ruby class raise when picked."
@@ -1261,19 +1261,19 @@
   spec: spec/ovallsp/server_code_action_spec.rb
   example: "offers no definition fix for a class made by assignment with a parent"
 - why: "A Ruby keyword as a method's new name: without the widened set, `end`/`if`/`class` are accepted and the rewritten receiverless call sites do not parse."
-  file: core/lib/ovallsp/rename/planner.rb
+  file: core/lib/ovallsp/rename/names.rb
   from: "        return true unless KEYWORD_WOULD_BREAK.include?(kind)\n"
   to: "        return true unless kind == :local_variable\n"
   spec: spec/ovallsp/rename/planner_spec.rb
   example: "refuses it for an instance method"
 - why: "A method's name is its own grammar: asking the local's assignment question of a method refuses `world!` and `world?`, which are ordinary Ruby method names."
-  file: core/lib/ovallsp/rename/planner.rb
+  file: core/lib/ovallsp/rename/names.rb
   from: "        usable_as_a_bare_call?(name.to_s)\n"
   to: "        !reserved_word?(name.to_s)\n"
   spec: spec/ovallsp/rename/planner_spec.rb
   example: "renames a method to world!"
 - why: "Parsing is not enough: `nil` and `self` parse and are not calls, so a method renamed to either breaks every call site while the file still parses."
-  file: core/lib/ovallsp/rename/planner.rb
+  file: core/lib/ovallsp/rename/names.rb
   from: "        call.is_a?(Prism::CallNode) && call.receiver.nil? && call.name.to_s == name\n"
   to: "        true\n"
   spec: spec/ovallsp/rename/planner_spec.rb
@@ -1291,19 +1291,19 @@
   spec: spec/ovallsp/signatures/overload_resolver_spec.rb
   example: "does not let a rest keyword waive a required one"
 - why: "A local renamed onto a name the same file already binds or calls: without the file-wide look, a nested block parameter captures it and a receiverless call becomes a read of the local, both with the file still parsing."
-  file: core/lib/ovallsp/rename/planner.rb
+  file: core/lib/ovallsp/rename/conflicts.rb
   from: "        elsewhere_in_file(symbol_id, new_name)\n"
   to: "        []\n"
   spec: spec/ovallsp/rename/planner_spec.rb
   example: "refuses a local renamed onto a name a nested block binds"
 - why: "A method renamed onto a name an ancestor declares: without the chain walk the rename silently begins overriding it, and the owner-only check sees nothing."
-  file: core/lib/ovallsp/rename/planner.rb
-  from: "        owners = [symbol_id.owner] + inherited_owners(symbol_id.owner)\n"
-  to: "        owners = [symbol_id.owner]\n"
+  file: core/lib/ovallsp/rename/conflicts.rb
+  from: "other == symbol_id.owner || @relations.related?(symbol_id.owner, other)"
+  to: "other == symbol_id.owner"
   spec: spec/ovallsp/rename/planner_spec.rb
   example: "refuses a method renamed onto a name its superclass declares"
 - why: "An @ivar renamed onto one already in use merges two variables into one; asking under :local_variable found nothing."
-  file: core/lib/ovallsp/rename/planner.rb
+  file: core/lib/ovallsp/rename/conflicts.rb
   from: "        occupant = Index::SymbolId.new(kind: symbol_id.kind, owner: symbol_id.owner,\n"
   to: "        occupant = Index::SymbolId.new(kind: :local_variable, owner: symbol_id.owner,\n"
   spec: spec/ovallsp/rename/planner_spec.rb
@@ -1394,8 +1394,8 @@
   example: "is taken before the content is read, not after"
 - why: "A guard is about `self`, so it exempts only calls on self: by name alone it silenced the same name on another object, about which the guard says nothing."
   file: core/lib/ovallsp/diagnostics/call_checker.rb
-  from: "return [] if on_self && (!site.self_known || @guarded.call(name, range[:start][:line]))"
-  to: "return [] if (on_self && !site.self_known) || @guarded.call(name, range[:start][:line])"
+  from: "return [] if on_self && (!self_known?(site, name) || @guarded.call(name, range[:start][:line]))"
+  to: "return [] if (on_self && !self_known?(site, name)) || @guarded.call(name, range[:start][:line])"
   spec: spec/ovallsp/diagnostics/class_body_macro_spec.rb
   example: "still reports the guarded name on another object"
 - why: "`self.respond_to?` is the same guard: reading only a nil receiver left the explicit spelling, ordinary in application code, reported."
@@ -1441,14 +1441,14 @@
   spec: spec/ovallsp/server_publish_ordering_spec.rb
   example: "refuses a result after a clear that had nothing before it"
 - why: "Both sides of an override check are qualified: `#method_owners` answers `::Object` and `#ancestors` answers `Object`, so a workspace `class Object` was never seen as the other end."
-  file: core/lib/ovallsp/rename/planner.rb
+  file: core/lib/ovallsp/rename/relations.rb
   from: "        qualified_owners(owner).include?(wanted) || qualified_owners(other).include?(mine)\n"
   to: "        inherited_owners(owner).include?(other) || inherited_owners(other).include?(owner)\n"
   spec: spec/ovallsp/rename/planner_spec.rb
-  example: "refuses when the other end is a workspace Object"
+  example: "renames through a workspace Object"
 - why: "The ancestor chain is memoised for one generation and cleared by every mutation: without the clear a caller reads a chain from a shape that has changed."
   file: core/lib/ovallsp/semantic/hierarchy_index.rb
-  from: "          @generation += 1\n          @ancestors_memo.clear unless facts_unchanged && previous[:types] == types\n        end\n      end\n\n      def remove_file(uri)"
+  from: "          @generation += 1\n          forget_answers unless facts_unchanged && previous[:types] == types\n        end\n      end\n\n      def remove_file(uri)"
   to: "          @generation += 1\n        end\n      end\n\n      def remove_file(uri)"
   spec: spec/ovallsp/semantic/hierarchy_index_spec.rb
   example: "reflects a file's ancestors being replaced"
@@ -1485,7 +1485,7 @@
 
 - why: "`#signatures_reloaded` actually clears the memo: it is the third input to a chain and the only one that changes without either index being written to."
   file: core/lib/ovallsp/semantic/hierarchy_index.rb
-  from: "      def signatures_reloaded\n        @mutex.synchronize do\n          @generation += 1\n          @ancestors_memo.clear\n        end\n      end\n"
+  from: "      def signatures_reloaded\n        @mutex.synchronize do\n          @generation += 1\n          forget_answers\n        end\n      end\n"
   to: "      def signatures_reloaded; end\n"
   spec: spec/ovallsp/semantic/hierarchy_index_spec.rb
   example: "reflects a signature environment that reloaded under it"
@@ -1510,7 +1510,7 @@
 
 - why: "The gem index is an input to a chain and swapping it bumps no generation: without the clear, a chain computed before the Runtime Agent installed its index keeps an answer the gem index would have changed."
   file: core/lib/ovallsp/semantic/hierarchy_index.rb
-  from: "          @gem_index = index\n          @generation += 1\n          @ancestors_memo.clear\n"
+  from: "          @gem_index = index\n          @generation += 1\n          forget_answers\n"
   to: "          @gem_index = index\n          @generation += 1\n"
   spec: spec/ovallsp/semantic/hierarchy_index_spec.rb
   example: "reflects a gem index installed after a chain was computed"
@@ -1682,3 +1682,15 @@
   to: "lines.last.length"
   spec: "spec/ovallsp/code_actions/require_insertion_spec.rb"
   example: "appends after a non-BMP final header using UTF-16 columns"
+- why: "An attr macro's word is its methods and its instance variable; without the variable the reader answers nil."
+  file: core/lib/ovallsp/rename/family.rb
+  from: " + [variable_of(member, word)]"
+  to: ""
+  spec: spec/ovallsp/rename/planner_spec.rb
+  example: "renames what `attr_accessor` makes of its one word together"
+- why: "An override is found by the name of what it overrides, so both ends move."
+  file: core/lib/ovallsp/rename/family.rb
+  from: "overrides(member) + spelled_with(member)"
+  to: "spelled_with(member)"
+  spec: spec/ovallsp/rename/planner_spec.rb
+  example: "renames both ends, from either"

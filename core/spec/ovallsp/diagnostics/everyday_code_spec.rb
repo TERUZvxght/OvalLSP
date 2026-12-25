@@ -323,7 +323,7 @@ RSpec.describe "diagnostics on everyday code" do
     SOURCE
     "a method that only ever returns nil" => [<<~'SOURCE', "upcase"],
       class T
-        def go = nil
+        def go = warn("x")
         def z = go.upcase
       end
     SOURCE
@@ -374,7 +374,7 @@ RSpec.describe "diagnostics on everyday code" do
       Shop::Coord.new(lat: 1, lng: 2).lon
     SOURCE
     "block var typo" => [<<~'SOURCE', "lable"],
-      Shop::Cart.new.items.each { |i| i.lable }
+      [Shop::Item.new("a")].each { |i| i.lable }
     SOURCE
     "private call" => [<<~'SOURCE', "sec"],
       class Pv

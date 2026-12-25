@@ -205,6 +205,8 @@ module Ovallsp
         @aliases_by_owner = Hash.new { |h, k| h[k] = [] }
         # Chains that are only true of one generation; see `#ancestors`.
         @ancestors_memo = {}
+        @companions = {}
+        @mixers = nil
         @generation = 0
       end
 
@@ -258,7 +260,7 @@ module Ovallsp
           @facts_by_uri[summary.uri] = { ancestor: summary.ancestor_facts, alias: summary.alias_facts,
                                          types: types }
           @generation += 1
-          @ancestors_memo.clear unless facts_unchanged && previous[:types] == types
+          forget_answers unless facts_unchanged && previous[:types] == types
         end
       end
 
@@ -267,7 +269,7 @@ module Ovallsp
           removed = remove_file_locked(uri)
           if removed
             @generation += 1
-            @ancestors_memo.clear
+            forget_answers
           end
           removed
         end
@@ -294,7 +296,7 @@ module Ovallsp
         @mutex.synchronize do
           @gem_index = index
           @generation += 1
-          @ancestors_memo.clear
+          forget_answers
         end
       end
 
@@ -314,7 +316,7 @@ module Ovallsp
       def signatures_reloaded
         @mutex.synchronize do
           @generation += 1
-          @ancestors_memo.clear
+          forget_answers
         end
       end
 
@@ -373,18 +375,66 @@ module Ovallsp
       # module in: the module's methods are then ones an `ancestor` may
       # answer.
       def mixed_into_descendant?(module_name, ancestor)
-        target = canonical_name(module_name)
-        last = target.split("::").last
-        owners = @mutex.synchronize do
-          [@includes_by_owner, @prepends_by_owner, @extends_by_owner, @concern_markers_by_owner].flat_map do |facts|
-            facts.filter_map { |owner, list| owner if list.any? { |fact| fact.target.to_s.split("::").last == last } }
-          end.uniq
-        end
-        wanted = canonical_name(ancestor)
-        owners.any? do |owner|
-          ancestors(owner).any? { |entry| entry.identified? && canonical_name(entry.identified_name) == wanted }
+        mixers_of(module_name).any? { |owner| comes_with?(owner, ancestor) }
+      end
+
+      # Whether something that mixes the module in, however indirectly,
+      # also has `other`: a method of the one may call the other's.
+      def alongside?(module_name, other)
+        wanted = canonical_name(other)
+        companions_of(module_name).include?(wanted)
+      end
+
+      def forget_answers
+        @ancestors_memo.clear
+        @companions.clear
+        @mixers = nil
+      end
+      private :forget_answers
+
+      # What includes, prepends or extends a module, by the last part of
+      # the name it is written with.
+      def mixers_of(module_name)
+        last = canonical_name(module_name).split("::").last
+        @mutex.synchronize do
+          @mixers ||= [@includes_by_owner, @prepends_by_owner, @extends_by_owner, @concern_markers_by_owner]
+                      .flat_map { |facts| facts.values.flatten(1) }
+                      .group_by { |fact| fact.target.to_s.split("::").last }
+                      .transform_values { |facts| facts.map(&:owner).uniq }
+          @mixers.fetch(last, [])
         end
       end
+      private :mixers_of
+
+      # Everything in the ancestry of whatever mixes the module in, however
+      # indirectly.
+      def companions_of(module_name)
+        key = canonical_name(module_name)
+        known = @mutex.synchronize { @companions[key] }
+        return known if known
+
+        generation = self.generation
+        found = Set.new
+        waiting = [key]
+        seen = Set.new
+        while (name = waiting.pop)
+          next unless seen.add?(name)
+
+          mixers_of(name).each do |owner|
+            found.merge(ancestors(owner).filter_map(&:name_or_nil).map { |entry| canonical_name(entry) })
+            waiting << canonical_name(owner) if module?(owner)
+          end
+        end
+        @mutex.synchronize { @companions[key] = found if generation == @generation }
+        found
+      end
+      private :companions_of
+
+      def comes_with?(owner, ancestor)
+        wanted = canonical_name(ancestor)
+        ancestors(owner).any? { |entry| entry.identified? && canonical_name(entry.identified_name) == wanted }
+      end
+      private :comes_with?
 
       # Every `alias`/`alias_method` fact recorded directly inside
       # `type_name`'s own body (not inherited — Ruby aliases are resolved
@@ -746,7 +796,10 @@ module Ovallsp
       def singleton_ancestors_locked(canonical, visited, origin_for_self)
         entries = [AncestorEntry.identified(name: canonical, kind: kind_of(canonical), origin: origin_for_self, location: nil)]
 
-        @extends_by_owner.fetch(canonical, []).reverse_each { |fact| entries.concat(ancestor_entries_for(fact, visited)) }
+        @extends_by_owner.fetch(canonical, []).reverse_each do |fact|
+          # What the module includes comes with it, as instance methods too.
+          entries.concat(ancestor_entries_for(fact, visited).map { |entry| entry.with(origin: :extend) })
+        end
         entries.concat(concern_class_method_entries(canonical, visited))
 
         superclass_fact = superclass_of(canonical)

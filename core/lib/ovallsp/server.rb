@@ -30,6 +30,7 @@ require_relative "code_actions/method_definition"
 require_relative "code_actions/missing_require"
 require_relative "code_actions/require_insertion"
 require_relative "rename/planner"
+require_relative "rename/files"
 require_relative "signatures/environment"
 
 module Ovallsp
@@ -52,6 +53,11 @@ module Ovallsp
 
     METHOD_NOT_FOUND = -32601
     INTERNAL_ERROR = -32603
+    REQUEST_FAILED = -32803
+
+    # A request that is understood and not carried out, for the reason its
+    # message gives the user.
+    RequestRefused = Class.new(StandardError)
 
     FILE_CHANGE_DELETED = 3
 
@@ -139,15 +145,16 @@ module Ovallsp
       @prefix_completion = Semantic::PrefixCompletion.new(
         query_service: @query_service, workspace_index: @workspace_index, constant_names: @constant_names
       )
-      @reference_index = Semantic::ReferenceIndex.new
+      @reference_index = Semantic::ReferenceIndex.new(on_demand: method(:find_references_named))
       @reference_state_mutex = Mutex.new
       @reference_rebuild_mutex = Mutex.new
       @reference_dirty_token = 0
-      @reference_built_token = -1
-      @reference_built_semantic_generation = nil
+      @references_found_in = nil
+      @reference_names_found = Set.new
       @reference_resolver = Semantic::ReferenceResolver.new(
         workspace_index: @workspace_index, method_resolver: @method_resolver, local_inferencer: @local_inferencer,
-        model_registry: @model_registry, route_registry: @route_registry
+        model_registry: @model_registry, route_registry: @route_registry, signatures: @signatures,
+        given: method(:view_initial_env), view_owner: ->(uri) { controller_ivars.owner_of(uri) }
       )
       @diagnostics_engine = Diagnostics::Engine.new
       @diagnostics_configuration = Diagnostics::Configuration.new
@@ -373,6 +380,8 @@ module Ovallsp
         @markdown_documentation = Array(message.dig(:params, :capabilities, :textDocument, :completion, :completionItem,
                                                     :documentationFormat)).include?("markdown")
         @versioned_document_edits = message.dig(:params, :capabilities, :workspace, :workspaceEdit, :documentChanges) == true
+        @moves_files = @versioned_document_edits &&
+                       Array(message.dig(:params, :capabilities, :workspace, :workspaceEdit, :resourceOperations)).include?("rename")
         @publish_state_mutex.synchronize do
           @diagnostics_configuration = diagnostics_configuration_from(message[:params])
         end
@@ -479,6 +488,10 @@ module Ovallsp
         handle_unknown_method(method, id)
       end
 
+      nil
+    rescue RequestRefused => e
+      @logger.warn("#{method} refused: #{e.message}")
+      respond_error(id, code: REQUEST_FAILED, message: e.message) if id
       nil
     rescue StandardError => e
       handle_dispatch_error(method, id, e)
@@ -1466,56 +1479,75 @@ module Ovallsp
       nil
     end
 
-    # Marks the workspace-wide reference index as needing a rebuild. The
-    # rebuild itself is #ensure_reference_index_current's job, deferred to
-    # the next query that actually needs it rather than run per edit.
+    # What is known of who refers to what is of the workspace as it was.
     def mark_reference_index_dirty
       @reference_state_mutex.synchronize { @reference_dirty_token += 1 }
     end
 
-    # Reference resolution is workspace-wide, but rebuilding on every
-    # keystroke makes ordinary editing O(workspace). Defer it until Find
-    # References/Rename needs it. Resolution happens outside the short
-    # state lock; a token compare prevents a concurrent Cold Index or
-    # didChange from installing an older snapshot after a newer one.
-    def ensure_reference_index_current
+    # **References are found by name, when a name is asked for.** Working out
+    # what every call in the workspace is of takes as long as inferring every
+    # file, and one question is about one name: the files that do not write it
+    # are not read. What was found stays found until anything it was found
+    # from changes.
+    #
+    # Resolution happens outside the short state lock; the comparison keeps a
+    # concurrent Cold Index or didChange from being answered from an older
+    # snapshot.
+    def find_references_named(kind, name)
+      wanted = [kind == :local_variable, Semantic::ReferenceIndex.word(name)]
       @reference_rebuild_mutex.synchronize do
         loop do
-          semantic_generation = reference_semantic_generation
-          token, current = @reference_state_mutex.synchronize do
-            [
-              @reference_dirty_token,
-              @reference_built_token == @reference_dirty_token &&
-                @reference_built_semantic_generation == semantic_generation
-            ]
+          state = reference_state
+          unless state == @references_found_in
+            @reference_index.clear
+            @reference_names_found.clear
+            @references_found_in = state
           end
-          break if current
+          break if @reference_names_found.include?(wanted)
 
-          resolved_by_uri = @file_summaries.dup.each_with_object({}) do |(uri, summary), resolved|
-            resolved[uri] = []
-            document = @document_store.fetch(uri: uri) || load_document_from_disk(uri)
-            next unless document
+          found = resolve_references_named(*wanted)
+          next unless reference_state == state
 
-            resolved[uri] = @reference_resolver.resolve(
-              document, summary.reference_candidates, uri: uri, generation: @reference_index.generation
-            )
-          rescue StandardError => e
-            @logger.error("failed to resolve references for #{uri}: #{e.class}: #{e.message}")
-          end
-
-          latest_semantic_generation = reference_semantic_generation
-          installed = @reference_state_mutex.synchronize do
-            next false unless @reference_dirty_token == token &&
-                              latest_semantic_generation == semantic_generation
-
-            resolved_by_uri.each { |uri, references| @reference_index.replace_file(uri: uri, references: references) }
-            @reference_built_token = token
-            @reference_built_semantic_generation = semantic_generation
-            true
-          end
-          break if installed
+          found.each { |uri, references| @reference_index.add(uri: uri, references: references) }
+          @reference_names_found << wanted
         end
       end
+    end
+
+    def resolve_references_named(local, word)
+      summaries = @file_summaries.dup
+      names = local ? [word] : spellings_of(word, summaries.each_value)
+      summaries.each_with_object({}) do |(uri, summary), found|
+        candidates = summary.reference_candidates.select do |candidate|
+          (candidate.kind == :local_variable) == local && names.include?(Semantic::ReferenceIndex.word(candidate.name))
+        end
+        next if candidates.empty?
+
+        document = analyzable_document(@document_store.fetch(uri: uri) || load_document_from_disk(uri))
+        next unless document
+
+        found[uri] = @reference_resolver.resolve(document, candidates, uri: uri, generation: @reference_index.generation)
+      rescue StandardError => e
+        @logger.error("failed to resolve references for #{uri}: #{e.class}: #{e.message}")
+      end
+    end
+
+    # What a call may be written as and be of a method called `word`.
+    def spellings_of(word, summaries)
+      names = Set[word, "#{word}_path", "#{word}_url"]
+      names << "new" if word == "initialize"
+      aliases = summaries.flat_map(&:alias_facts)
+      loop do
+        more = aliases.select { |fact| names.include?(Semantic::ReferenceIndex.word(fact.old_name)) }
+                      .map { |fact| Semantic::ReferenceIndex.word(fact.new_name) }
+        return names if names.superset?(more.to_set)
+
+        names.merge(more)
+      end
+    end
+
+    def reference_state
+      [@reference_state_mutex.synchronize { @reference_dirty_token }, reference_semantic_generation]
     end
 
     def reference_semantic_generation
@@ -2577,7 +2609,7 @@ module Ovallsp
     # Task 014: asks `#symbol_id_and_range_at` which symbol is under the
     # cursor -- normally the reference candidate ParserService already
     # recorded at `position` (the same candidate list
-    # #ensure_reference_index_current resolves into ReferenceIndex),
+    # #find_references_named resolves into ReferenceIndex),
     # resolved again to learn its SymbolId -- then returns every location
     # ReferenceIndex has for that SymbolId. Resolving just the one clicked-on candidate
     # rather than looking up a pre-built "SymbolId at position" table
@@ -2593,8 +2625,27 @@ module Ovallsp
       symbol_id, = symbol_id_and_range_at(document, summary, uri, params.fetch(:position))
       return [] unless symbol_id
 
-      ensure_reference_index_current
-      @reference_index.references(symbol_id, minimum_confidence: :high).map { |r| { uri: r.uri, range: r.location } }
+      symbol_ids = declared_by_one_word(symbol_id)
+      found = symbol_ids.flat_map { |id| @reference_index.references(id) }.map { |r| { uri: r.uri, range: r.location } }
+      # A macro's word declares and is recorded as naming the method too.
+      declared = symbol_ids.flat_map { |id| declaration_places(id) }
+      params.dig(:context, :includeDeclaration) ? declared | found : found.uniq - declared
+    end
+
+    # `attr_accessor :total` declares a reader and a writer by one word, and
+    # a `def` under `module_function` a method of the module and of what
+    # includes it. Whoever asks about one asks about both.
+    def declared_by_one_word(symbol_id)
+      @workspace_index.declarations_with_uri(symbol_id).flat_map do |uri, declared|
+        next [] unless declared.name_location
+
+        @workspace_index.summary_for_uri(uri).declarations.select { |other| other.name_location == declared.name_location }.map(&:symbol_id)
+      end | [symbol_id]
+    end
+
+    def declaration_places(symbol_id)
+      @workspace_index.declarations_with_uri(symbol_id)
+                      .map { |uri, found| { uri: uri, range: found.name_location || found.location } }
     end
 
     # `textDocument/documentHighlight` -- the occurrences of the symbol
@@ -2604,9 +2655,8 @@ module Ovallsp
     # need only what already exists. The comment on
     # `#symbol_id_and_range_at` named the trap this has to avoid, and it is
     # the whole reason this is not `references_result` filtered by uri:
-    # References and Rename call `#ensure_reference_index_current`, whose
-    # rebuild is O(workspace), and **the editor asks for highlights on
-    # every cursor move**. So nothing here touches the reference index, and
+    # References and Rename read every file that writes the name, and **the
+    # editor asks for highlights on every cursor move**. So nothing here touches the reference index, and
     # `capabilities_spec`'s third F example asserts the generation does not
     # move across five requests.
     #
@@ -2696,7 +2746,7 @@ module Ovallsp
     def candidate_may_match?(symbol_id, candidate)
       name = Index::SymbolId.bare_name(symbol_id.name.to_s)
       spelling = candidate.name.to_s
-      return true if spelling == name
+      return true if spelling == name || spelling.end_with?("::#{name}")
       return true if name.end_with?("::#{spelling}")
 
       symbol_id.kind == :route_helper && (spelling == "#{name}_path" || spelling == "#{name}_url")
@@ -2705,7 +2755,7 @@ module Ovallsp
     # 1 = Text, 2 = Read, 3 = Write, per the protocol.
     def highlight_kind(candidate)
       return 1 unless candidate
-      return 2 if candidate.kind == :method_call
+      return 2 if %i[method_call method_name super].include?(candidate.kind)
       return 1 if candidate.write.nil?
 
       candidate.write ? 3 : 2
@@ -2818,9 +2868,8 @@ module Ovallsp
       symbol_id = symbol_id_from_call_hierarchy_item(params.fetch(:item))
       return [] unless symbol_id
 
-      ensure_reference_index_current
       grouped = Hash.new { |h, k| h[k] = [] }
-      @reference_index.references(symbol_id, minimum_confidence: :high).each do |reference|
+      declared_by_one_word(symbol_id).flat_map { |id| @reference_index.references(id) }.each do |reference|
         # **A call at file scope has no calling method**, and without this
         # `enclosing.symbol_id` below is asked of nil. `024.316` recorded
         # this line and the render's `or next` as redundant, on the
@@ -3521,106 +3570,90 @@ module Ovallsp
     # and not this file's, and the sentence here said it directly until
     # that row existed. Used for generated Rails methods and positions
     # with nothing renameable under the cursor.
-    #
-    # **Superseded in 0.3.0: it calls `#ensure_reference_index_current`
-    # now, and the second comment block below states the arrangement
-    # that ships.** What follows to the end of this block is the argument
-    # for the deferral 0.3.0 ended, kept because it is why the call was
-    # absent and what the refusal was measured to cost.
-    #
-    # **It did not call `#ensure_reference_index_current`, and that was a
-    # decision rather than the omission `024.245` reported it as.**
-    # `Rename::Planner#prepare` refuses a symbol it can find no location
-    # for, and a local variable and an instance variable have no
-    # declaration in the workspace index at all -- so cold, which is the
-    # index's state until something else has asked, F2 on a local is
-    # refused while `textDocument/rename` at the identical caret produces
-    # edits. Adding the rebuild is a one-line change and it closes that;
-    # what it also does, and the only thing it does, is let the rename
-    # through -- this answer is the gate in front of
-    # `textDocument/rename`, which is `docs/CLIENT_BEHAVIOUR.md`'s row to
-    # state and not this file's.
-    #
-    # Driven both ways with the emitted edits applied back to the source
-    # and re-parsed, that reach is eight local-variable shapes whose
-    # rename produces code that no longer means what it meant -- six of
-    # them a file that stops running, one of those a syntax error. The
-    # entry lists all eight. Six of them are not a wrong *edit* this
-    # engine emits but a mention it does not hold against the symbol at
-    # all: four never recorded, one recorded under another scope, one
-    # recorded as a different variable. So the deferral cannot be "warm
-    # the index and refuse the bad shapes" -- the bad shapes are the ones
-    # nothing here can see. The two that could be seen were fixed
-    # (`024.274`).
-    #
-    # So this is sequenced behind them, not dropped. The refusal is worth
-    # less than it looks -- one Find All References warms the index and
-    # F2 starts answering, which is measured in the entry -- but it is
-    # the difference between a wrong edit being one keystroke away and
-    # two. What it costs is one refusal, on the first rename gesture of a
-    # session, of something the engine could have renamed correctly, and
-    # `docs/KNOWN_LIMITATIONS.md` told the user about it in both
-    # languages rather than leaving it to be discovered. That paragraph
-    # was removed from both language files when 0.3.0 ended the refusal.
-    #
-    # `core/spec/ovallsp/server_rename_spec.rb` held the decision, with
-    # the warm ask beside it as the control, so re-adding the line here
-    # went red rather than waiting for a reviewer. It now holds the
-    # opposite and the control is gone: its "warms the reference index,
-    # so a local can be renamed without a rehearsal" example goes red if
-    # the call below is removed.
     def prepare_rename_result(params)
       uri = params.fetch(:textDocument).fetch(:uri)
       document = analyzable_document(@document_store.fetch(uri: uri))
       summary = @file_summaries[uri]
       return nil unless document && summary
 
-      # **The index the planner reads, warmed before it is read.**
-      # `#references_result` and `#rename_result` both do this and this
-      # did not, so with the index cold -- its state until the user has
-      # run Find All References or an actual rename, and again after
-      # every edit that bumps the generation -- `#locations_for` saw
-      # declarations only. A local variable has none, so the editor
-      # refused the rename box at a position where `textDocument/rename`
-      # would have worked. `024.245`.
-      #
-      # Not the trade `documentHighlight` makes. That is asked on every
-      # cursor move and the rebuild is O(workspace), which is why it
-      # answers from the open file's own summary instead; this is asked
-      # once, when the user presses F2.
-      ensure_reference_index_current
-
       symbol_id, range = symbol_id_and_range_at(document, summary, uri, params.fetch(:position))
       return nil unless symbol_id
 
-      result = @rename_planner.prepare(symbol_id)
-      return nil unless result
+      refuse_another_name(document, symbol_id, range)
+      reason = @rename_planner.symbol_refusal(symbol_id)
+      raise RequestRefused, reason if reason
 
-      { range: range, placeholder: result[:placeholder] }
+      result = @rename_planner.prepare(symbol_id)
+      result && { range: range, placeholder: result[:placeholder] }
     end
 
-    # Task 016: LSP `textDocument/rename`. A refused Rename::Plan
-    # (`confirmed_edits: []`) responds with a null WorkspaceEdit -- the
-    # client shows nothing happened -- rather than an error response;
-    # the refusal reason still goes to the log for anyone debugging why.
+    # Task 016: LSP `textDocument/rename`. A rename that cannot be done
+    # whole is answered with an error, whose message the editor shows where
+    # the user is typing.
     def rename_result(params)
       uri = params.fetch(:textDocument).fetch(:uri)
       document = analyzable_document(@document_store.fetch(uri: uri))
       summary = @file_summaries[uri]
       return nil unless document && summary
 
-      symbol_id, = symbol_id_and_range_at(document, summary, uri, params.fetch(:position))
+      symbol_id, range = symbol_id_and_range_at(document, summary, uri, params.fetch(:position))
       return nil unless symbol_id
 
-      ensure_reference_index_current
-      plan = @rename_planner.plan(symbol_id, new_name: params.fetch(:newName), generation: @workspace_index.generation)
-      if plan.confirmed_edits.empty?
-        @logger.warn("rename refused for #{symbol_id.inspect}: #{plan.warnings.join('; ')}") unless plan.warnings.empty?
-        return nil
-      end
+      refuse_another_name(document, symbol_id, range)
+      new_name = params.fetch(:newName)
+      plan = @rename_planner.plan(symbol_id, new_name: new_name, generation: @workspace_index.generation)
+      raise RequestRefused, plan.warnings.join(" ") unless plan.warnings.empty?
+      return nil if plan.confirmed_edits.empty?
 
-      { changes: plan.confirmed_edits.group_by { |e| e[:uri] }
-                      .transform_values { |edits| edits.map { |e| { range: e[:range], newText: e[:new_text] } } } }
+      moves = moved_files(symbol_id, new_name)
+      say_what_was_left(plan)
+      edits = plan.confirmed_edits.group_by { |edit| edit[:uri] }
+                  .transform_values { |found| found.map { |edit| { range: edit[:range], newText: edit[:new_text] } } }
+      return { changes: edits } if moves.empty?
+
+      { documentChanges: edits.map { |place, found| { textDocument: { uri: place, version: open_version(place) }, edits: found } } +
+        moves.map { |from, to| { kind: "rename", oldUri: from, newUri: to } } }
+    end
+
+    # The cursor on a call through an alias, on `super`, or on `new` is on a
+    # method whose name is not written there.
+    def refuse_another_name(document, symbol_id, range)
+      return unless range && CALLABLE_KINDS.include?(symbol_id.kind) && range[:start][:line] == range[:end][:line]
+
+      written = document.text[document.position_to_char_offset(range[:start])...document.position_to_char_offset(range[:end])]
+      name = symbol_id.name.to_s
+      return if [name, name.delete_suffix("="), "#{name.delete_suffix("=")}:"].include?(written)
+
+      raise RequestRefused, "`#{written}` here is `#{name}`. Rename it where that name is written."
+    end
+
+    def moved_files(symbol_id, new_name)
+      return [] unless @moves_files && %i[class module].include?(symbol_id.kind)
+
+      uris = @workspace_index.declarations_with_uri(symbol_id).map(&:first)
+      moves = Rename::Files.moves(uris, Index::SymbolId.bare_name(symbol_id.name), new_name)
+      taken = Rename::Files.taken(moves)
+      raise RequestRefused, "`#{File.basename(UriUtil.to_path(taken))}` already exists." if taken
+
+      moves
+    end
+
+    def open_version(uri) = @document_store.fetch(uri: uri)&.version
+
+    # The calls that may be of what was renamed and may not.
+    def say_what_was_left(plan)
+      places = plan.dynamic_candidates
+      return if places.empty?
+
+      listed = places.first(3).map { |place| "#{File.basename(UriUtil.to_path(place[:uri]).to_s)}:#{place[:range][:start][:line] + 1}" }
+      listed << "…" if places.length > 3
+      many = places.length == 1 ? "1 use" : "#{places.length} uses"
+      show_message("Renamed. #{many} of the same name on something whose type is not known #{places.length == 1 ? "was" : "were"} " \
+                   "left as #{places.length == 1 ? "it is" : "they are"}: #{listed.join(", ")}")
+    end
+
+    def show_message(text)
+      @writer.write_message(jsonrpc: JSONRPC_VERSION, method: "window/showMessage", params: { type: 3, message: text })
     end
 
     # **The** reading of "the symbol under the cursor". Find References,
@@ -3650,9 +3683,9 @@ module Ovallsp
     # capability row that named it. It answers here now, through
     # `#document_highlight_result`. The caution this comment was left to
     # carry is what the shipped design settled: References and Rename
-    # call `ensure_reference_index_current` after this and
-    # documentHighlight does not, because that rebuild is O(workspace)
-    # while the editor asks for highlights on every cursor move.
+    # ask the reference index after this and documentHighlight does not,
+    # because that reads every file which writes the name, and the editor
+    # asks for highlights on every cursor move.
     def symbol_id_and_range_at(document, summary, uri, position)
       candidate = summary.reference_candidates.find { |c| position_within?(c.location, position) }
       if candidate
@@ -3791,7 +3824,7 @@ module Ovallsp
 
     def constant_items(namespace, prefix, document, position)
       nesting = nesting_at(document, position)
-      lookup = Diagnostics::ConstantLookup.new(@analysis.semantic_context(route_registry: @route_registry))
+      lookup = Diagnostics::ConstantLookup.in(@analysis.semantic_context(route_registry: @route_registry))
       holder = namespace.empty? ? nil : lookup.resolve(namespace, nesting: nesting) || Index::SymbolId.bare_name(namespace)
       @constant_names.in(holder, prefix).map do |entry|
         Semantic::PrefixCompletion.constant_item(entry).merge(sortText: entry.name)

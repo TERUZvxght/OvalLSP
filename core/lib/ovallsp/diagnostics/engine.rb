@@ -36,11 +36,6 @@ module Ovallsp
         # preserves line and column layout, so no range needs remapping.
         document = analysis_document(document)
         root = semantic_context.local_inferencer.analysis_of(document).root
-        resolver = build_resolver(semantic_context)
-        resolved = resolver.resolve(document, summary.reference_candidates, uri: document.uri,
-                                                                             generation: semantic_context.generation)
-        resolved_locations = resolved.each_with_object({}) { |r, h| h[r.location] = true }
-
         findings = syntax_findings(summary, semantic_context.generation)
         # A file that does not parse gets its syntax errors and nothing
         # else. Prism is error-tolerant, so there is still a tree -- one
@@ -55,7 +50,7 @@ module Ovallsp
 
         guards = names_guarded_by_respond_to(root)
         calls = guards.nil? ? [] : call_findings(document, summary, semantic_context, guards, configuration)
-        helpers = unknown_route_helper_findings(summary, resolved_locations, semantic_context)
+        helpers = unknown_route_helper_findings(document, summary, semantic_context)
         # `posts_pth` names a route more precisely than it names a method.
         named = helpers.to_set(&:range)
         findings.concat(calls.reject { |finding| named.include?(finding.range) }, helpers)
@@ -486,7 +481,7 @@ module Ovallsp
         certain = context.method_resolver.library_state == :complete
         return [] unless certain || MODE_RANK.fetch(mode) >= MODE_RANK.fetch(:standard)
 
-        lookup = ConstantLookup.new(context)
+        lookup = ConstantLookup.in(context)
         excused = ConstantsAskedAbout.in(root)
         summary.reference_candidates.filter_map do |candidate|
           next unless candidate.kind == :constant
@@ -582,16 +577,20 @@ module Ovallsp
         guards.any? { |guard| guard.name == name && (guard.first_line..guard.last_line).cover?(line + 1) }
       end
 
-      def unknown_route_helper_findings(summary, resolved_locations, context)
+      def unknown_route_helper_findings(document, summary, context)
         return [] unless context.route_registry
         # `Server` always constructs a registry, so its presence says
         # nothing; whether a snapshot ever reached it is the question
         # (024.24).
         return [] unless context.route_registry.loaded?
 
-        summary.reference_candidates.filter_map do |candidate|
-          next unless candidate.kind == :method_call && candidate.receiver.nil?
-          next if resolved_locations[candidate.location]
+        named_like_one = summary.reference_candidates.select do |candidate|
+          candidate.kind == :method_call && candidate.receiver.nil? && ROUTE_HELPER_PATTERN.match?(candidate.name)
+        end
+        resolved = build_resolver(context).resolve(document, named_like_one, uri: document.uri, generation: context.generation)
+        resolved_locations = resolved.to_set(&:location)
+        named_like_one.filter_map do |candidate|
+          next if resolved_locations.include?(candidate.location)
 
           match = ROUTE_HELPER_PATTERN.match(candidate.name)
           next unless match

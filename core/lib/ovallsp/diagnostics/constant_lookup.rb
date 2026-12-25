@@ -10,10 +10,21 @@ module Ovallsp
     # where Ruby does: the namespaces around it, what the innermost of them
     # inherits, the top level, and for `A::B` what `A` is and inherits.
     class ConstantLookup
-      def initialize(context)
-        @index = context.workspace_index
-        @hierarchy = context.hierarchy_index
-        @signatures = context.signatures
+      # What a program asks for to find out which Ruby is running it.
+      OTHER_RUBIES = %w[JRUBY_VERSION ENV_JAVA JRuby Truffle TruffleRuby].freeze
+
+      def self.in(context)
+        new(index: context.workspace_index, hierarchy: context.hierarchy_index, signatures: context.signatures,
+            compiled: context.method_resolver.compiled_workspace)
+      end
+
+      # `compiled` is whether part of the workspace is written in C, where
+      # constants are defined that no file here shows.
+      def initialize(index:, hierarchy:, signatures:, compiled: false)
+        @index = index
+        @compiled = compiled
+        @hierarchy = hierarchy
+        @signatures = signatures
         @ancestors = {}
         # Classes that may inherit a constant from something unnamed.
         @unknown_ancestor = Set.new
@@ -35,6 +46,9 @@ module Ovallsp
       def found?(written, nesting:)
         head, *rest = written.delete_prefix("::").split("::")
         scopes = scopes_of(written, nesting)
+        # RubyGems is in every program, whole, and in no gem or signature.
+        return true if head == "Gem" || scopes.include?("Gem") || OTHER_RUBIES.include?(head)
+
         places = scopes.select { |scope| declared?(scope, head) }
         return standard_library?(head) || @unknown_ancestor.include?(scopes.first) if places.empty?
 
@@ -66,7 +80,7 @@ module Ovallsp
         return true unless class?(name)
 
         holder = [name, *ancestors(name)].find { |scope| declared?(scope, head) }
-        holder ? path?(path(holder, head), others) : @unknown_ancestor.include?(name)
+        holder ? path?(path(holder, head), others) : @compiled || @unknown_ancestor.include?(name)
       end
 
       # `Object`'s constants are the top level's, and are named that way.

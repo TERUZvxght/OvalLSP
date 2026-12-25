@@ -33,7 +33,7 @@ alternatives"に記載の拡張方針(選択肢1: 複数ビルド、2: Ruby runt
 
 | バージョン | 区分 | 根拠 |
 |---|---|---|
-| 3.4(3.4.5、3.4.7、3.4.10で実行確認) | supported | `core/`のテストスイート(3,837 examples。`core/spec/meta/documented_counts_spec.rb` がこの数を実行と突き合わせる)を CI とリリース前に実行し green を確認 |
+| 3.4(3.4.5、3.4.7、3.4.10で実行確認) | supported | `core/`のテストスイート(3,905 examples。`core/spec/meta/documented_counts_spec.rb` がこの数を実行と突き合わせる)を CI とリリース前に実行し green を確認 |
 | 3.3 | best effort | CI が現行の gem でスイートを実行している。3.3 が標準で持つ prism と rbs(0.19、3.4)は古すぎて使えないため、拡張機能はインストール済みの Ruby 3.4 でサーバーを動かすか、`gem install prism rbs` を案内する |
 | 4.0(最後に4.0.6で実行、0.2.1時点) | best effort | サーバーが動く prism と rbs を標準で持つ。gate しない CI ジョブがすべての pull request と `main` への push でスイートを実行し、実行した example 数を報告する |
 | 3.5 | 存在しない | 3.4 の次は 4.0 |

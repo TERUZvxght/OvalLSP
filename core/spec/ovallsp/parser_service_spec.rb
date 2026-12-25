@@ -796,17 +796,15 @@ RSpec.describe Ovallsp::ParserService do
              end
     end
 
-    # `take` and the `{ name: }` standing for the *method* are the
-    # controls. Both are on the same line as the two flagged sites, and
-    # both have to come back with the flag clear and a range that is the
-    # identifier alone -- a rule applied to every implicit value, or to
-    # every site on the line, fails here.
+    # `take` is the control, on the same line as the flagged sites: the
+    # flag clear and a range that is the identifier alone. The `{ name: }`
+    # standing for a *method* is one token doing two jobs like a local's.
     it "records one flagged site per shorthand, and leaves the ordinary sites alone" do
       expect(sites(described_class.new.summarize(document(source)))).to eq(
         [[:local_variable, "label", "label:", true],
          [:method_call, "take", "take", false],
          [:local_variable, "label", "label:", true],
-         [:method_call, "name", "name", false]]
+         [:method_call, "name", "name:", true]]
       )
     end
 

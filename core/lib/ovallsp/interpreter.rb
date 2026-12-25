@@ -20,11 +20,24 @@ module Ovallsp
     # `RubyVM::InstructionSequence` is said to come from a `<main>`.
     def own?(location) = location.empty? || location.first.start_with?("<")
 
-    def method?(name, method, singleton:)
-      return false unless defines?(name)
+    # The class or module of this name that every Ruby running has loaded:
+    # its own, or one of RubyGems'. nil for any other, which is not looked
+    # up any further than what is already there.
+    def loaded(name)
+      found = name.to_s.delete_prefix("::").split("::").reduce(Object) do |scope, part|
+        return nil if scope.autoload?(part) || !scope.const_defined?(part, false)
 
-      owner = Object.const_get(name)
-      return false unless owner.is_a?(Module)
+        scope.const_get(part, false).then { |value| value.is_a?(Module) ? value : (return nil) }
+      end
+      found if defines?(name) || found == Gem || found.name.to_s.start_with?("Gem::")
+    rescue NameError
+      nil
+    end
+
+    def method?(name, method, singleton:, public_only: false)
+      owner = loaded(name)
+      return false unless owner
+      return owner.public_method_defined?(method) if public_only
 
       singleton ? owner.respond_to?(method, true) : owner.method_defined?(method) || owner.private_method_defined?(method)
     end

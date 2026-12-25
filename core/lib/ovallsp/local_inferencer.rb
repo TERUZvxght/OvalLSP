@@ -91,6 +91,14 @@ module Ovallsp
       Types::UNKNOWN
     end
 
+    # What the `:name` of `map(&:name)`, at `range`, is sent to.
+    def yielded_to(document, range, initial_env = {})
+      analysis_of(document, initial_env).receiver_of_span(document.position_to_byte_offset(range[:start]),
+                                             document.position_to_byte_offset(range[:end]))
+    rescue StandardError
+      nil
+    end
+
     # What changes whenever an answer might.
     def generation = @services.generation
 

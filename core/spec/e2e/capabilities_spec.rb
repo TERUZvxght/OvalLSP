@@ -27,7 +27,7 @@ RSpec.describe "Extension capabilities", :e2e do
     skip "rails/sqlite3 not installed locally; capability suite needs a real Rails app" unless self.class.available?
 
     @client = E2E::LspClient.new(self.class.workspace)
-    @client.initialize!(capabilities: { workspace: { workspaceEdit: { documentChanges: true } } })
+    @client.initialize!(capabilities: { workspace: { workspaceEdit: { documentChanges: true, resourceOperations: %w[rename] } } })
     @state = @client.wait_until_ready(agent: true)
     @posts_controller = @client.open(File.join(self.class.workspace, "app/controllers/posts_controller.rb"))
   end
@@ -161,7 +161,7 @@ end
     root = example_tmpdir("ovallsp-require-e2e")
     client = E2E::LspClient.new(root)
     client.raw_request("initialize", { rootUri: Ovallsp::UriUtil.from_path(root),
-      capabilities: { workspace: { workspaceEdit: { documentChanges: true } } },
+      capabilities: { workspace: { workspaceEdit: { documentChanges: true, resourceOperations: %w[rename] } } },
       initializationOptions: { workspaceTrusted: false } })
     client.wait_until_ready(agent: false)
     { "json" => ['JSON.generate(1)', "1\n"], "uri" => ['URI.parse("https://example.test").host', "example.test\n"],
@@ -1961,14 +1961,20 @@ end
             def run
               ReferenceProbe.new.referenced_method
             end
+
+            def names
+              ReferenceProbe.new.method(:referenced_method)
+            end
           end
         RUBY
-          targets = @client.references(uri, 1, 8).map { |location| location[:uri] }
+          found = @client.references(uri, 1, 8)
+          targets = found.map { |location| location[:uri] }
 
           # The row says "across files", and `not_to be_empty` was true of
           # an answer carrying the declaration and nothing else.
           expect(targets).to include(uri)
-          expect(targets).to include(caller_uri)
+          expect(found.select { |location| location[:uri] == caller_uri }.map { |location| location[:range][:start][:line] })
+            .to contain_exactly(2, 6)
         end
       end
     end
@@ -1981,11 +1987,16 @@ end
           def run
             value = RenameProbe.new
             value.old_name
+            [value].map(&:old_name)
           end
+        end
+
+        class RenameProbeChild < RenameProbe
+          def old_name = super
         end
       RUBY
         edits = @client.rename_edits(uri, 1, 8, "new_name")
-        expect(edits.values.flatten.size).to be >= 2
+        expect(edits.values.flatten.map { |edit| edit[:range][:start][:line] }).to contain_exactly(1, 5, 6, 11)
       end
     end
 
@@ -2015,31 +2026,40 @@ end
       end
     end
 
-    # Its own row, not a second `W2`: `capability_coverage_spec` compares
-    # ids as set differences, so a duplicate id makes the new row and its
-    # example cancel out and the guard cannot see either.
-    # `attr_accessor :title` declares its methods at a symbol argument,
-    # and a rename that edited only the call sites would leave that
-    # declaration behind and the file would not run. `024.27` gave the
-    # declaration that argument's range, so "there is nothing to
-    # rewrite" -- what this comment said until 0.2.16 -- is no longer
-    # the reason; the reason is that the argument is source the macro
-    # reads, and rewriting it changes more than this method's name
-    # (`024.28`). The suite could not see any of it before: nothing in
-    # this fixture used `attr_*` at all, and 0.1.14 shipped that
-    # regression through a green capability run.
-    it "W4: refuses rather than half-renaming a method a macro declared" do
+    it "W4: renames everything one attr_accessor declares together" do
       with_file("app/models/attr_rename_probe.rb", <<~RUBY) do |uri|
         class AttrRenameProbe
           attr_accessor :title
+          def initialize = @title = "a"
 
           def run
             value = AttrRenameProbe.new
-            value.title
+            value.title = value.title
           end
         end
       RUBY
-        expect(@client.rename_edits(uri, 5, 12, "headline")).to be_empty
+        touched = @client.rename_edits(uri, 6, 12, "headline").values.flatten.map { |e| [e[:range][:start][:line], e[:newText]] }
+
+        expect(touched).to contain_exactly([1, "headline"], [2, "@headline"], [6, "headline"], [6, "headline"])
+      end
+    end
+
+    it "W10: says why it will not rename what another macro declares" do
+      with_file("app/models/delegate_rename_probe.rb", <<~RUBY) do |uri|
+        class DelegateRenameProbe
+          delegate :title, to: :owner
+          def run = title
+        end
+      RUBY
+        expect { @client.rename_edits(uri, 2, 12, "headline") }.to raise_error(/`delegate`/)
+      end
+    end
+
+    it "W11: renames the file of a class with the class" do
+      with_file("app/models/moved_probe.rb", "class MovedProbe\nend\n") do |uri|
+        result = @client.rename(uri, 0, 8, "PlacedProbe")
+
+        expect(result[:documentChanges].last).to eq(kind: "rename", oldUri: uri, newUri: uri.sub("moved_probe", "placed_probe"))
       end
     end
 
@@ -2185,9 +2205,8 @@ end
   # workspace-wide, so scoping to one file is nearly free.
   #
   # The deferral note in `server.rb` named the trap, and these examples
-  # are written against it: References and Rename call
-  # `ensure_reference_index_current`, whose rebuild is O(workspace),
-  # while the editor asks for highlights **on every cursor move**. So
+  # are written against it: References and Rename read
+  # every file that writes the name, while the editor asks for highlights **on every cursor move**. So
   # this answers from the open file's own summary and the last example
   # here is the one that says so.
   describe "in the current file" do

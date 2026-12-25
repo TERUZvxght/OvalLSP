@@ -8,6 +8,12 @@ module Ovallsp
       CLASS_TESTS = %i[is_a? kind_of? instance_of?].freeze
       ABSENCE_TESTS = { nil?: true, blank?: true, present?: false }.freeze
 
+      VARIABLES = [
+        Prism::LocalVariableReadNode, Prism::InstanceVariableReadNode, Prism::ClassVariableReadNode,
+        Prism::GlobalVariableReadNode, Prism::LocalVariableWriteNode, Prism::InstanceVariableWriteNode,
+        Prism::ClassVariableWriteNode, Prism::GlobalVariableWriteNode
+      ].freeze
+
       private
 
       def truthy_part(type)
@@ -53,8 +59,7 @@ module Ovallsp
           narrow!(env, last, held) if last
         when Prism::AndNode then narrow_both!(env, node, held, conjunction: true)
         when Prism::OrNode then narrow_both!(env, node, held, conjunction: false)
-        when Prism::LocalVariableReadNode, Prism::InstanceVariableReadNode, Prism::LocalVariableWriteNode,
-             Prism::InstanceVariableWriteNode
+        when *VARIABLES
           refine!(env, node) { |type| held ? truthy_part(type) : falsy_part(type) }
         when Prism::CallNode then narrow_by_call!(env, node, held)
         end
@@ -141,7 +146,11 @@ module Ovallsp
         name = node.name if variable?(node)
         return unless name
 
-        current = env.fetch(name) { member?(name) ? declared_member(name) : nil }
+        current = env.fetch(name) do
+          if name.start_with?("$") then read_global(name, env)
+          elsif member?(name) then declared_member(name)
+          end
+        end
         return if current.nil?
 
         refined = yield(current)
@@ -149,12 +158,7 @@ module Ovallsp
       end
 
       def variable?(node)
-        case node
-        when Prism::LocalVariableReadNode, Prism::InstanceVariableReadNode, Prism::LocalVariableWriteNode,
-             Prism::InstanceVariableWriteNode
-          true
-        else false
-        end
+        VARIABLES.include?(node.class)
       end
 
       def constant?(node) = node.is_a?(Prism::ConstantReadNode) || node.is_a?(Prism::ConstantPathNode)

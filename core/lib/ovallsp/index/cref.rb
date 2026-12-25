@@ -161,7 +161,7 @@ module Ovallsp
       # asks the surface question at
       # <!-- measured: cref-defines-surface-parser-sites = 1 -->1 site and
       # the cref question at
-      # <!-- measured: cref-declares-singleton-parser-sites = 10 -->10, so
+      # <!-- measured: cref-declares-singleton-parser-sites = 14 -->14, so
       # a recorder could still read one predicate of nine and get the
       # wrong answer -- which is exactly what `#record_attribute_methods`
       # did. Collecting the storage was not collecting the question.

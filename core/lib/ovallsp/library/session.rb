@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "bundle"
+require_relative "gem_reader"
 require_relative "loader"
 require_relative "requires"
 require_relative "store"
@@ -39,6 +40,7 @@ module Ovallsp
         @gems = bundle.gems
         @root = root
         resolver = @analysis.method_resolver
+        resolver.compiled_workspace = !root.nil? && GemReader.native?(root)
         return settle(bundle) if @loaded == bundle.gems
 
         @mutex.synchronize { resolver.library_state = :loading }

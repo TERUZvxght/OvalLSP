@@ -18,6 +18,10 @@ module Ovallsp
         @scopes = {}
       end
 
+      # Whether what is read while part of the answer is missing is read
+      # again once it is there.
+      def rereads? = !@local.nil?
+
       # Follows whichever evaluation is asking.
       attr_writer :trail
 
@@ -49,6 +53,7 @@ module Ovallsp
           ensure
             @collecting.delete(name)
           end
+          collected << Types::UNKNOWN unless whole || collected.empty? || @members.rereads?
           type = collected.empty? ? nil : settled(collected)
           # Part of an answer is not remembered as the answer.
           # -- until it has come out short often enough that it always will.

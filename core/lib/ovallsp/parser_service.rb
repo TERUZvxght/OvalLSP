@@ -13,6 +13,7 @@ require_relative "index/declaration"
 require_relative "index/ancestor_fact"
 require_relative "index/alias_fact"
 require_relative "index/reference_candidate"
+require_relative "index/named_methods"
 require_relative "index/generated_method_fact"
 require_relative "index/file_summary"
 require_relative "index/source_location"
@@ -271,6 +272,9 @@ module Ovallsp
       ModuleAttribute = Data.define(:singleton, :instance)
       CLASS_AND_INSTANCE = ->(*suffixes) { ModuleAttribute.new(singleton: suffixes, instance: suffixes) }
       INSTANCE_ONLY = ->(*suffixes) { ModuleAttribute.new(singleton: [], instance: suffixes) }
+      # Macros that are given the names of constants.
+      CONSTANT_NAMING_CALLS = %i[private_constant public_constant deprecate_constant autoload].freeze
+
       MODULE_ATTRIBUTE_DSLS = {
         class_attribute: CLASS_AND_INSTANCE.call("", "=", "?"),
         mattr_accessor: CLASS_AND_INSTANCE.call("", "="), cattr_accessor: CLASS_AND_INSTANCE.call("", "="),
@@ -318,6 +322,10 @@ module Ovallsp
         @module_function_names = Set.new
         @included_hook_parameter = nil
         @block_owning_call = nil
+        # The method whose body is being read, and whether it is a class's.
+        @method_being_read = nil
+        # The last `{ name: }` whose value is a method's.
+        @implicit = nil
         # How many block or lambda bodies enclose the node being visited.
         # A block's meaning belongs to the call that owns it, so
         # #record_open_surface looks at that call and not at what is
@@ -461,9 +469,13 @@ module Ovallsp
       # returns, so no `return` can get between them, and a fourth save
       # added later cannot reintroduce the shape.
       def visit_def_node(node)
+        enclosing = @method_being_read
         return walk_nameless_def(node) if @cref.nameless_context?
 
+        @method_being_read = [node.name.to_s, !node.receiver.nil? || @cref.declares_singleton?]
         record_and_walk_def(node)
+      ensure
+        @method_being_read = enclosing
       end
 
       # The declaration is withheld and the body is still walked -- so it
@@ -757,6 +769,7 @@ module Ovallsp
         previous_block_owning_call = @block_owning_call
         @block_owning_call = node
 
+        record_named_methods(node)
         if node.receiver.nil?
           record_require(node) if node.name == :require
           if node.arguments.nil?
@@ -814,6 +827,8 @@ module Ovallsp
           wrapped_visibility = inline_attribute_visibility_for(node)
         end
         record_ancestor_from_outside(node)
+        record_members_from_outside(node)
+        record_constant_set(node) if node.name == :const_set
         return visit_load_hook(node) if load_hook_classes(node)
 
         # Before `#record_open_surface`, not after: a `class_methods do`
@@ -1036,17 +1051,85 @@ module Ovallsp
 
         owner =
           if raw_constant_name(node.receiver) then receiver_owner_name(node.receiver)
+          elsif singleton_class_of_a_constant?(node.receiver)
+            relation = :extend
+            receiver_owner_name(node.receiver.receiver)
           elsif node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode) then current_owner if @cref.self_is_module?
           end
         return unless owner
 
         targets.each do |argument|
-          target = raw_constant_name(argument) or next
+          target = raw_constant_name(argument)
+          next @open_surface_owners << [Index::SymbolId.bare_name(owner), relation == :extend ? :singleton : :instance] unless target
+
           @ancestor_facts << Index::AncestorFact.new(
             owner: owner, relation: ANCESTOR_RELATIONS.fetch(relation), target: target,
             location: Index::SourceLocation.to_range(argument.location, @lines), nesting: current_nesting
           )
         end
+      end
+
+      # `Object.const_set(:SESSION, x)`. On anything not named here -- the
+      # subclass an `inherited` hook is given -- it is found where the hook
+      # is written, which is what such a class inherits from.
+      def record_constant_set(node)
+        name_node, value = node.arguments&.arguments
+        name = attribute_name(name_node)
+        return unless name&.match?(/\A[A-Z]\w*\z/)
+
+        named = raw_constant_name(node.receiver)
+        owner = named ? receiver_owner_name(node.receiver) : current_owner
+        owner = nil if owner == "::Object"
+        record_constant(node, name, owner, name_node.location, value: named && value)
+      end
+
+      # `Thread.attr_accessor :request_id`, `Order.define_method(:total) { }`
+      # and the same on `Order.singleton_class`, wherever they are written.
+      def record_members_from_outside(node)
+        call = node.name
+        return unless ATTRIBUTE_DSLS.key?(call) || METHOD_DEFINING_CALLS.include?(call) || call == :alias_method ||
+                      (SOURCE_EVALUATING_CALLS.include?(call) && node.block.nil?)
+
+        receiver = node.receiver
+        singleton = singleton_class_of_a_constant?(receiver)
+        receiver = receiver.receiver if singleton
+        return unless raw_constant_name(receiver)
+
+        previous = @cref
+        @cref = @cref.in_eval_block(receiver_owner_name(receiver))
+        @cref = @cref.in_singleton_class if singleton
+        record_members(node)
+      ensure
+        @cref = previous if previous
+      end
+
+      def record_members(node)
+        kind = node.name == :define_singleton_method ? :singleton : @cref.surface_kind
+        case node.name
+        when :alias_method then record_alias_method_call(node)
+        when *METHOD_DEFINING_CALLS then record_defined_method_name(node, kind)
+        when *ATTRIBUTE_DSLS.keys then record_attribute_methods(node)
+        end
+        return if names_are_literal?(node)
+
+        @open_surface_owners << [Index::SymbolId.bare_name(current_owner), kind]
+      end
+
+      def lists_names?(node)
+        ATTRIBUTE_DSLS.key?(node.name) || MODULE_ATTRIBUTE_DSLS.key?(node.name) || %i[delegate alias_method].include?(node.name)
+      end
+
+      # Whether every name a macro is given can be read.
+      def names_are_literal?(node)
+        return false if SOURCE_EVALUATING_CALLS.include?(node.name)
+
+        names = node.arguments&.arguments || []
+        names = names.first(1) if METHOD_DEFINING_CALLS.include?(node.name)
+        names.all? { |argument| attribute_name(argument) || argument.is_a?(Prism::KeywordHashNode) }
+      end
+
+      def singleton_class_of_a_constant?(node)
+        node.is_a?(Prism::CallNode) && node.name == :singleton_class && !raw_constant_name(node.receiver).nil?
       end
 
       # Whether this block's owning call iterates a *literal* -- and so
@@ -1206,7 +1289,11 @@ module Ovallsp
         # instead of touching only the identifier being renamed (found by
         # the Task 014-018 independent review; see also #visit_namespace's
         # matching fix for the declaration side of the same class of bug).
-        record_reference(:constant, target, node.name_loc) if target
+        if target
+          record_reference(:constant, target, node.name_loc)
+        elsif node.name
+          record_constant_of(node.parent, node.name.to_s, node.name_loc)
+        end
         super
       end
 
@@ -1609,8 +1696,8 @@ module Ovallsp
         return if value.is_a?(Prism::LocalVariableTargetNode)
 
         unless value.is_a?(Prism::LocalVariableReadNode)
-          super
-          return
+          @implicit = node
+          return super
         end
 
         # Through `binding_scope`, like every other local reference: the
@@ -1731,8 +1818,42 @@ module Ovallsp
             singleton: @cref.declares_singleton?,
             location: Index::SourceLocation.to_range(node.location, @lines)
           )
+          record_method_name(old_name, node.old_name.value_loc, singleton: @cref.declares_singleton?)
         end
 
+        super
+      end
+
+      def visit_super_node(node)
+        record_super(node.keyword_loc)
+        super
+      end
+
+      def visit_forwarding_super_node(node)
+        record_super(node.location.copy(length: "super".length))
+        super
+      end
+
+      # `order.total += 1` reads `total` and writes `total=`.
+      def visit_call_operator_write_node(node)
+        record_attribute_update(node)
+        super
+      end
+
+      def visit_call_or_write_node(node)
+        record_attribute_update(node)
+        super
+      end
+
+      def visit_call_and_write_node(node)
+        record_attribute_update(node)
+        super
+      end
+
+      # `order.total, order.tax = 1, 2`
+      def visit_call_target_node(node)
+        receiver, singleton = written_receiver(node.receiver)
+        record_method_name(node.name.to_s, node.message_loc, receiver: receiver, singleton: singleton)
         super
       end
 
@@ -1778,13 +1899,13 @@ module Ovallsp
         # `Keyworded.new.definitely_absent` was reported and
         # `Assigned.new.definitely_absent` was not. Common in real code --
         # `concurrent/errors.rb` is written this way throughout.
-        kind = class_creating_call?(node.value) ? :class : :constant
+        kind = class_creating_call?(node.value) || :constant
         # A class's name is its **qualified** name, the way
         # `#visit_class_node` records one -- `::M::L::HeredocData`, not
         # `::HeredocData`. Written unqualified first, and a top-level
         # fixture could not tell: with no enclosing namespace the two are
         # the same string. The corpus could, and did.
-        name = kind == :class ? assigned_class_name(node) : node.name.to_s
+        name = kind == :constant ? node.name.to_s : assigned_class_name(node)
         @declarations << Index::Declaration.new(
           symbol_id: Index::SymbolId.new(kind: kind, owner: current_owner, name: name, discriminator: nil),
           location: Index::SourceLocation.to_range(node.location, @lines),
@@ -1805,7 +1926,7 @@ module Ovallsp
           body_source: kind == :constant ? node.value&.slice : nil,
           name_location: Index::SourceLocation.to_range(node.name_loc, @lines)
         )
-        if kind == :class
+        unless kind == :constant
           owner = assigned_class_name(node)
           record_assigned_superclass(node)
           record_generated_members(node.value, owner)
@@ -1972,13 +2093,15 @@ module Ovallsp
       # same four `CLASS_CREATING_BLOCK_RECEIVERS` already names for the
       # block form, read here for the assignment form so the two cannot
       # disagree about what creates a class.
+      # Which of the two it makes, or nil.
       def class_creating_call?(value)
-        return false unless value.is_a?(Prism::CallNode)
+        return nil unless value.is_a?(Prism::CallNode)
 
         name = value.receiver && raw_constant_name(value.receiver)
-        return false unless name
+        return nil unless name
 
-        CLASS_CREATING_BLOCK_RECEIVERS[Index::SymbolId.bare_name(name.to_s)] == value.name
+        bare = Index::SymbolId.bare_name(name.to_s)
+        (bare == "Module" ? :module : :class) if CLASS_CREATING_BLOCK_RECEIVERS[bare] == value.name
       end
 
       # **Some of these forms generate members this parser never sees.**
@@ -2087,6 +2210,10 @@ module Ovallsp
         if generated
           record_generated_members(node.superclass, owner)
           record_created_class_open_surface(node.superclass, owner)
+        elsif %w[Struct Data ::Struct ::Data].include?(raw_constant_name(node.superclass))
+          # `class Fetched < Struct` is there to be `Fetched.new(:seqno)`ed,
+          # and what it can call is whatever members that names.
+          @open_surface_owners << [Index::SymbolId.bare_name(owner), :instance] << [Index::SymbolId.bare_name(owner), :singleton]
         end
         @ancestor_facts << Index::AncestorFact.new(
           owner: owner, relation: :superclass, target: generated || raw_constant_name(node.superclass),
@@ -2474,6 +2601,15 @@ module Ovallsp
         if evaluates_source?(node)
           owner = Index::SymbolId.bare_name(current_owner)
           return @open_surface_owners << [owner, :instance] << [owner, :singleton]
+        end
+
+        # `NAMES.each { |name| delegate name, to: :context }`, in whatever
+        # block: a macro some of whose names cannot be read defines more
+        # than was recorded.
+        if lists_names?(node) && node.receiver.nil? && current_owner && @cref.self_is_module? && !names_are_literal?(node)
+          owner = Index::SymbolId.bare_name(current_owner)
+          @open_surface_owners << [owner, :singleton] if MODULE_ATTRIBUTE_DSLS.key?(node.name)
+          return @open_surface_owners << [owner, @cref.surface_kind]
         end
 
         return unless @cref.defines_surface?
@@ -2951,7 +3087,8 @@ module Ovallsp
           # the call is the other names and the options. See
           # `#add_generated_method`.
           add_generated_method(
-            node: name_node, name_node: name_node, name: generated_name, kind: :instance_method,
+            node: name_node, name_node: name_node, name: generated_name,
+            kind: @cref.declares_singleton? ? :singleton_method : :instance_method,
             return_type: Types::UNKNOWN, origin: :delegate,
             parameters: UNSTATED_PARAMETERS,
             metadata: { to: target, delegated_name: delegated_name, allow_nil: allow_nil }
@@ -3293,10 +3430,10 @@ module Ovallsp
       # local variable wants. A local's comes from the frame that binds
       # it, because it does not have one of its own -- `Scope`, `024.277`.
       def record_reference(kind, name, location, scope_id: nil, implicit_hash_value: false,
-                           owner: current_owner, write: nil)
+                           owner: current_owner, write: nil, receiver: nil)
         @reference_candidates << Index::ReferenceCandidate.new(
           kind: kind, name: name, location: Index::SourceLocation.to_range(location, @lines), scope_id: scope_id,
-          owner: owner, singleton: kind == :ivar ? @cref.self_is_module? : @cref.declares_singleton?, receiver: nil,
+          owner: owner, singleton: kind == :ivar ? @cref.self_is_module? : @cref.declares_singleton?, receiver: receiver,
           lexical_nesting: current_lexical_nesting, implicit_hash_value: implicit_hash_value, write: write
         )
       end
@@ -3315,60 +3452,80 @@ module Ovallsp
         @macro_call_ranges << Index::SourceLocation.to_range(node.message_loc, @lines)
       end
 
+      # A symbol that names a method, for whoever looks for or renames it.
+      def record_named_methods(node)
+        if node.block.is_a?(Prism::BlockArgumentNode) && Index::NamedMethods.name?(node.block.expression)
+          symbol = node.block.expression
+          record_method_name(symbol.unescaped, symbol.value_loc,
+                             receiver: { yielded_to: Index::SourceLocation.to_range(symbol.location, @lines) }, singleton: false)
+        end
+        if (constant = Index::NamedMethods.constant(node))
+          return record_constant_of(node.receiver, constant.unescaped, constant.value_loc)
+        end
+
+        if (sent = Index::NamedMethods.sent(node))
+          receiver, singleton = written_receiver(node.receiver)
+          record_method_name(sent.unescaped, sent.value_loc, receiver: receiver, singleton: singleton)
+        elsif node.receiver.nil? && current_owner && @cref.self_is_module?
+          record_macro_names(node)
+        end
+      end
+
+      def record_macro_names(node)
+        on_class = @cref.declares_singleton? || Index::NamedMethods::ON_THE_CLASS.include?(node.name)
+        Index::NamedMethods.in_class_body(node).each do |symbol|
+          if CONSTANT_NAMING_CALLS.include?(node.name)
+            record_reference(:constant_name, symbol.unescaped, symbol.value_loc)
+          else
+            record_method_name(symbol.unescaped, symbol.value_loc, singleton: on_class)
+          end
+        end
+      end
+
+      # A constant looked for in what an expression answers: `self.class::X`,
+      # `const_get(:X)`. Where that is not this class, nothing here says
+      # which constant it is.
+      def record_constant_of(holder, name, location)
+        here = holder.nil? || own_class?(holder) ? current_owner : nil
+        named = holder && raw_constant_name(holder)
+        path = named || here
+        record_reference(:constant_name, path ? "#{path}::#{name}" : name, location, receiver: path ? nil : :unknown)
+      end
+
+      def own_class?(node)
+        return @cref.self_is_module? if node.is_a?(Prism::SelfNode)
+
+        node.is_a?(Prism::CallNode) && node.name == :class && !@cref.self_is_module? &&
+          (node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode))
+      end
+
+      def record_attribute_update(node)
+        return unless node.message_loc
+
+        receiver, singleton = written_receiver(node.receiver)
+        [node.read_name, node.write_name].each do |name|
+          record_method_name(name.to_s, node.message_loc, receiver: receiver, singleton: singleton)
+        end
+      end
+
+      def record_method_name(name, location, singleton:, receiver: nil, kind: :method_name)
+        owner = current_owner
+        owner = "Object" if owner.nil? && receiver.nil? && @cref.top_level?
+        @reference_candidates << Index::ReferenceCandidate.new(
+          kind: kind, name: name, location: Index::SourceLocation.to_range(location, @lines), scope_id: nil,
+          owner: owner, singleton: singleton, receiver: receiver, lexical_nesting: current_lexical_nesting
+        )
+      end
+
+      def record_super(location)
+        name, singleton = @method_being_read
+        record_method_name(name, location, singleton: singleton, kind: :super) if name && current_owner
+      end
+
       def record_method_call_candidate(node)
         return unless node.message_loc
 
-        receiver, singleton =
-          if node.receiver.nil?
-            [nil, @cref.self_is_module?]
-          elsif (name = raw_constant_name(node.receiver))
-            [name, true] # `Foo.bar` -- always a class-level call, regardless of the lexical writing context
-          else
-            # The receiver's *exclusive* end, which is what selects the
-            # receiver itself.
-            #
-            # `contains?` reads a node's exclusive end offset as
-            # inclusive (024.20), so an offset one character *inside* the
-            # receiver -- which is what this recorded until 0.2.1 -- is
-            # also the exclusive end of the receiver's own last element,
-            # and the walk answers with the innermost node containing it.
-            # Every receiver whose text ends in `]` or `)` was therefore
-            # judged as its own last inner expression: `[w].each`
-            # reported that a workspace class has no `each`, and
-            # `listeners[:on_x]&.each` that a Symbol has none. 1,545 of
-            # the 3,362 `unknown-method` reports over Ruby's standard
-            # library, five Rails gems and minitest had a receiver of
-            # that shape -- 604 in prism's `dispatcher.rb` alone.
-            #
-            # The exclusive end works *with* the inclusive `contains?`
-            # rather than against it: no inner element's range reaches
-            # it, and the receiver's does, so the innermost containing
-            # node is the receiver. The comment this replaces argued for
-            # the character before on the strength of
-            # `Article.find(params[:id])` resolving `[]`'s receiver to
-            # `Article` -- a constant receiver never reaches this branch,
-            # and the shape does not reproduce in either direction.
-            position = Index::SourceLocation.to_position(node.receiver.location.end_line,
-                                                           node.receiver.location.end_column, @lines)
-            # `written_self:` is recorded here because here is where it is
-            # known. Since `024.85` gave `self` a type, the undefined-method
-            # check can reach one -- and a type read off the enclosing class
-            # body is an **upper bound**, not the receiver's class. Inside
-            # `class Numeric`, `self` is whichever subclass instance received
-            # the call, so `Numeric` declaring no `*` says nothing about it:
-            #
-            #   $ ruby -e '
-            #   p [Numeric.method_defined?(:*), Integer.method_defined?(:*)]
-            #   '
-            #   # => [false, true]
-            #   # ruby 3.4.10
-            #
-            # The alternative was for the check to look the node up again from
-            # the position, which is re-deriving downstream what was in hand
-            # upstream -- the shape `049` counts eleven of.
-            [{ position: position, written_self: node.receiver.is_a?(Prism::SelfNode) }, false]
-          end
-
+        receiver, singleton = written_receiver(node.receiver)
         # **`self` at the top level is an `Object`**, so a bare call
         # written there has a receiver after all. Recorded with no owner,
         # `ReceiverResolution` answered no receiver type and every such
@@ -3388,11 +3545,68 @@ module Ovallsp
         call_owner = current_owner
         call_owner = "Object" if call_owner.nil? && node.receiver.nil? && @cref.top_level?
 
+        # `{ name: }` where `name` is a method.
+        shorthand = @implicit if @implicit&.value.equal?(node)
+        place = shorthand ? shorthand.location : node.message_loc
         @reference_candidates << Index::ReferenceCandidate.new(
-          kind: :method_call, name: node.name.to_s, location: Index::SourceLocation.to_range(node.message_loc, @lines),
+          kind: :method_call, name: node.name.to_s, location: Index::SourceLocation.to_range(place, @lines),
           scope_id: nil, owner: call_owner, singleton: singleton, receiver: receiver,
-          lexical_nesting: current_lexical_nesting, arguments: call_argument_shape(node)
+          lexical_nesting: current_lexical_nesting, arguments: call_argument_shape(node),
+          implicit_hash_value: !shorthand.nil?
         )
+      end
+
+      # What a call is made on, as a candidate says it, and whether that
+      # is a class.
+      def written_receiver(receiver)
+        if receiver.nil?
+          [nil, @cref.self_is_module?]
+        elsif (name = raw_constant_name(receiver))
+          [name, true] # `Foo.bar` -- always a class-level call, regardless of the lexical writing context
+        else
+          # The receiver's *exclusive* end, which is what selects the
+          # receiver itself.
+          #
+          # `contains?` reads a node's exclusive end offset as
+          # inclusive (024.20), so an offset one character *inside* the
+          # receiver -- which is what this recorded until 0.2.1 -- is
+          # also the exclusive end of the receiver's own last element,
+          # and the walk answers with the innermost node containing it.
+          # Every receiver whose text ends in `]` or `)` was therefore
+          # judged as its own last inner expression: `[w].each`
+          # reported that a workspace class has no `each`, and
+          # `listeners[:on_x]&.each` that a Symbol has none. 1,545 of
+          # the 3,362 `unknown-method` reports over Ruby's standard
+          # library, five Rails gems and minitest had a receiver of
+          # that shape -- 604 in prism's `dispatcher.rb` alone.
+          #
+          # The exclusive end works *with* the inclusive `contains?`
+          # rather than against it: no inner element's range reaches
+          # it, and the receiver's does, so the innermost containing
+          # node is the receiver. The comment this replaces argued for
+          # the character before on the strength of
+          # `Article.find(params[:id])` resolving `[]`'s receiver to
+          # `Article` -- a constant receiver never reaches this branch,
+          # and the shape does not reproduce in either direction.
+          position = Index::SourceLocation.to_position(receiver.location.end_line, receiver.location.end_column, @lines)
+          # `written_self:` is recorded here because here is where it is
+          # known. Since `024.85` gave `self` a type, the undefined-method
+          # check can reach one -- and a type read off the enclosing class
+          # body is an **upper bound**, not the receiver's class. Inside
+          # `class Numeric`, `self` is whichever subclass instance received
+          # the call, so `Numeric` declaring no `*` says nothing about it:
+          #
+          #   $ ruby -e '
+          #   p [Numeric.method_defined?(:*), Integer.method_defined?(:*)]
+          #   '
+          #   # => [false, true]
+          #   # ruby 3.4.10
+          #
+          # The alternative was for the check to look the node up again from
+          # the position, which is re-deriving downstream what was in hand
+          # upstream -- the shape `049` counts eleven of.
+          [{ position: position, written_self: receiver.is_a?(Prism::SelfNode) }, false]
+        end
       end
 
       # What a call site passes, in the terms an arity check needs. A

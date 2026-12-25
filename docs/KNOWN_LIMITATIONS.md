@@ -59,12 +59,16 @@ methods after it are treated as public.
 
 Rename refuses, and changes nothing, where it cannot make the whole change:
 
-- **A method that a macro declares**, such as `attr_accessor :name`, `scope`,
+- **A method that a macro other than `attr_*` or `scope` declares**, such as
   `enum` or `delegate`. The symbol there means more than the method's name:
-  `attr_reader :name` also reads `@name`, and one `attr_accessor` declares two
-  methods. <!-- documents: 024.28 -->
+  `delegate :name, to: :owner` also says which method of the owner is called.
 - **A keyword parameter.** Its name is what every caller writes.
 - **A local that a pattern also binds**, as in `in [_a, 1]`.
+- **A name Ruby or an installed gem calls**, such as `initialize` or `to_s`.
+
+A call on something whose type is not known may be of the renamed method or of
+another. It is left as it is, and a message says where such calls are. Names
+inside strings, such as `class_name: "Post"`, are not changed.
 
 ## `Add require`
 

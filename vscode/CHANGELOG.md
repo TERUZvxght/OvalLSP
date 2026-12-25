@@ -11,6 +11,7 @@ the disproved approaches are kept below it under **Details**.
 - Types come from one engine that reads each file once: flow-sensitive locals, narrowing (`if`, `case`/`in`, guards, `&.`), instance variables across methods, blocks, generics, structs, and methods without signatures inferred from their bodies and callers.
 - Installed gems are read from their sources, in the background and once per version, so their classes and methods complete, hover, jump and are checked — with or without a lockfile.
 - Unknown methods are reported on any receiver whose type is certain, including calls on `self` and misspelt locals; unresolved constants are reported once everything they could come from has been read.
+- Fewer false reports: opening 26 gems, Rails among them, as if each were the project (about 400,000 lines) brought up the ways Ruby adds to a class from elsewhere that the checks did not know, and each has its own example now.
 - `ovallsp.diagnostics.severities` can now raise a severity and switch on checks that are off, such as `possible-nil`.
 - Go to definition works on everything a name can be: locals and parameters, instance variables, constants, `super`, `&:symbol`, callback names, associations, `require` and `render` paths, and calls on any line of a chain.
 - Hover shows a declaration in Ruby with its documentation and a link; completion adds namespaces, keyword arguments, keywords, globals and what a class holds.
@@ -18,6 +19,8 @@ the disproved approaches are kept below it under **Details**.
 - Templates are read with what draws them: a partial's locals have the types its `render` calls give them, and a misspelt call on an instance variable is reported.
 - Completion lists every member, with a model's scopes and class methods on its queries, and instance variables from superclasses and concerns.
 - Signature help names parameters as they are declared, follows the argument you are in, and works for calls without parentheses and for `new`.
+- Rename changes everything one name is written as: `attr_accessor` with its methods and instance variable, a method with its overrides, `before_action :name`, `map(&:name)` and `alias`, a controller's instance variable in its templates, and an autoloaded class with its file. Where it will not, the editor says why; before, some of these were left behind and the program broke.
+- Find All References lists those places too, the uses of constants that hold values, and the declaration. It reads only the files that write the name: in Active Record's 400 files the first answer took 22 seconds and now takes about one.
 - Quick fixes: replace a misspelt name with the closest one, define a missing method on a class or on `self`, and `Add require` for the whole standard library in any project that is not Rails.
 - Signatures that gems ship in `sig/`, or that `rbs collection` installed, are used.
 - Controllers, jobs and mailers are checked against the running application, so what a gem adds to them is known.

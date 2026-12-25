@@ -21,14 +21,15 @@ module Ovallsp
     module ReceiverResolution
       module_function
 
-      def receiver_type_for(workspace_index, document, candidate, local_inferencer)
+      def receiver_type_for(workspace_index, document, candidate, local_inferencer, given = {})
         case candidate.receiver
         when nil
           candidate.owner && Types::Nominal.new(name: canonical_receiver_name(candidate.owner))
         when Hash
           return nil unless document
+          return local_inferencer.yielded_to(document, candidate.receiver[:yielded_to], given) if candidate.receiver.key?(:yielded_to)
 
-          local_inferencer.infer_at(document, candidate.receiver.fetch(:position))
+          local_inferencer.infer_at(document, candidate.receiver.fetch(:position), initial_env: given)
         else
           Types::Nominal.new(name: resolve_explicit_receiver_name(workspace_index, candidate))
         end

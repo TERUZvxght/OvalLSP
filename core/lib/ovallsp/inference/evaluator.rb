@@ -357,13 +357,19 @@ module Ovallsp
         return Types.array_of(Types::UNKNOWN, elements: []) if types.empty?
 
         elements = types unless splat || types.length > MAX_TUPLE
-        Types.array_of(Types.normalize_union(types), elements: elements)
+        Types.array_of(ContainerMethods.held(types), elements: elements)
       end
 
       def tuple?(type) = type.is_a?(Types::Generic) && type.elements.is_a?(Array)
 
       def splatted(value)
         return Types::UNKNOWN if Types.uncertain?(value)
+
+        # nil splats to nothing, and each branch to its own elements.
+        if value.is_a?(Types::Union)
+          members = value.members.reject { |member| member == Types::NIL }
+          return Types.join(members.flat_map { |member| tuple?(member) ? member.elements : [splatted(member)] })
+        end
 
         base = Types.base_nominal(value)
         base && %w[Array Hash Range Set Enumerator].include?(base.name) ? @calls.element_type(value) : value
@@ -388,7 +394,7 @@ module Ovallsp
             fields = fields && spread.is_a?(Types::Generic) && spread.elements.is_a?(Hash) ? fields.merge(spread.elements) : nil
           end
         end
-        Types.hash_of(Types.normalize_union(keys), Types.normalize_union(values), elements: fields)
+        Types.hash_of(Types.normalize_union(keys), ContainerMethods.held(values), elements: fields)
       end
 
       def hash_like?(type) = type.is_a?(Types::Generic) && type.name == "Hash" && type.type_args.length == 2
@@ -542,7 +548,8 @@ module Ovallsp
 
       # A `def` evaluates to its name; its body belongs to whoever calls
       # it, so the recorder decides when that is read.
-      def eval_def(node, _env)
+      def eval_def(node, env)
+        gains(node.receiver, env) if node.receiver
         @recorder.method_definition(node, method_frame(node))
         Types.core("Symbol")
       end
@@ -817,8 +824,11 @@ module Ovallsp
         end
         return @frame.with_self(receiver) if receiver && SELF_IS_THE_RECEIVER.include?(node.name)
 
+        return @frame unless class_factory?(node, receiver)
+
         assigned = @assigned_constant
-        return @frame unless assigned && class_factory?(node, receiver)
+        # A class with no name to look anything up by.
+        return Frame.new(self_type: Types::UNKNOWN, nesting: @frame.nesting) unless assigned
 
         self_type = Types.class_object(Types::Nominal.new(name: assigned, rooted: true))
         Frame.new(self_type: self_type, nesting: @frame.nesting, owner: assigned,
@@ -864,6 +874,8 @@ module Ovallsp
 
       # `list << x` tells the variable holding `list` about `x`.
       def grow_receiver(node, receiver, call, env)
+        return gains(node.receiver, env) if call.name == :extend && !call.bare?
+
         name = variable_name(node.receiver)
         return unless name
 
@@ -872,6 +884,15 @@ module Ovallsp
 
         env[name] = type
         @frame.record_write(name, type) if member?(name)
+      end
+
+      # One object made to answer more than its class does.
+      def gains(node, env)
+        name = variable_name(node)
+        return unless name && !Types.class_object?(env[name])
+
+        env[name] = Types.join([read_variable(name, env), Types::UNKNOWN])
+        @frame.record_write(name, env[name]) if member?(name)
       end
 
       def variable_name(node)

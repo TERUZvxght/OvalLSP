@@ -9,6 +9,13 @@ module Ovallsp
     # and `flatten` to answer `untyped`, and none of them can say what a
     # literal's third element was.
     class ContainerMethods
+      # What a container of these holds. Nothing but nil is places for
+      # something put there later.
+      def self.held(types)
+        type = Types.normalize_union(types)
+        type == Types::NIL ? Types.normalize_union([type, Types::UNKNOWN]) : type
+      end
+
       ELEMENT_OR_NIL = %i[first last sample pop shift].freeze
       LOOKUPS = %i[[] fetch dig at].freeze
       # Enumerators RBS declares as producing `Array[untyped]`, because the
@@ -188,22 +195,24 @@ module Ovallsp
 
         fresh = receiver.elements == []
         types = fresh ? added : [receiver.type_arg, *added]
-        receiver.with(type_args: [Types.normalize_union(types)], elements: nil)
+        receiver.with(type_args: [held(types)], elements: nil)
       end
 
       def grow_hash(receiver, call)
         key_type, value_type = call.positionals
         if receiver.elements == {}
           literal = call.literal_arguments.first
-          return receiver.with(type_args: [key_type, value_type], elements: literal ? { literal => value_type } : nil)
+          return receiver.with(type_args: [key_type, held([value_type])], elements: literal ? { literal => value_type } : nil)
         end
 
         key, value = key_and_value(receiver)
         literal = call.literal_arguments.first
         elements = receiver.elements.merge(literal => value_type) if receiver.elements && literal
-        receiver.with(type_args: [Types.normalize_union([key, key_type]), Types.normalize_union([value, value_type])],
+        receiver.with(type_args: [Types.normalize_union([key, key_type]), held([value, value_type])],
                       elements: elements)
       end
+
+      def held(types) = ContainerMethods.held(types)
     end
   end
 end

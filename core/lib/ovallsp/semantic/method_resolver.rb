@@ -64,6 +64,12 @@ module Ovallsp
 
       attr_reader :hierarchy_index
 
+      # What `name` was aliased from, somewhere in the receiver's ancestry.
+      def alias_target(receiver_type, name, singleton: false)
+        nominal = base_nominal(receiver_type)
+        nominal && chain_alias_target(@hierarchy_index.ancestors(nominal.name, singleton: singleton), name.to_s, singleton)
+      end
+
       # A link nothing outside the workspace could have added methods to
       # unseen -- `Object` and its own ancestors aside, which every class
       # has and which would otherwise leave nothing to say about any.
@@ -75,6 +81,10 @@ module Ovallsp
       # What is known of the installed gems: `:none` read, `:loading`,
       # `:partial` when some could not be found, `:complete`.
       attr_writer :library_state
+
+      # Part of the project is an extension written in C, whose methods no
+      # Ruby file shows.
+      attr_accessor :compiled_workspace
 
       def library_state = @library_state || :none
 
@@ -217,6 +227,7 @@ module Ovallsp
         return :ancestor_not_identified if singleton && instance_entries.any? { |e| !e.identified? }
         return :ancestor_not_identified if entries.any? { |e| !e.identified? }
 
+        return :partly_compiled if compiled_workspace && entries.any? { |e| written_here?(e.name) }
         return :responds_at_call_time if entries.any? { |e| declares_method_missing?(e, singleton) }
         return :surface_open if entries.any? { |e| open_surface?(e, singleton) }
 
@@ -438,6 +449,8 @@ module Ovallsp
       end
 
       private
+
+      def written_here?(name) = !@workspace_index.type_kind(name).nil? && !@workspace_index.library_type?(name)
 
       # `ClassOf[X]` is this engine's representation of the class object
       # itself -- what a bare constant evaluates to, and what `self` is

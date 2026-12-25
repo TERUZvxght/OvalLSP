@@ -45,6 +45,14 @@ module Ovallsp
         complete ? false : nil
       end
 
+      # Whether anything here declares a class or module of this name.
+      def heard_of?(name)
+        bare = Index::SymbolId.bare_name(name)
+        @services.workspace_index.nil? || !@services.workspace_index.type_kind("::#{bare}").nil? ||
+          signatures.nil? || signatures.declares?(bare) == true || @services.model_registry&.known_model?(bare) ||
+          @services.hierarchy_index&.gem_index&.knows?(bare) || false
+      end
+
       def module?(name) = @services.hierarchy_index&.module?(Index::SymbolId.bare_name(name)) || false
 
       private

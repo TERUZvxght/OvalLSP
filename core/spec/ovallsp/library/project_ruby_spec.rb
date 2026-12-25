@@ -39,3 +39,34 @@ RSpec.describe Ovallsp::Library::Session, "the project's own gem directory", :in
     expect(gems_seen({})).to eq([])
   end
 end
+
+# A gem that is itself the project, half of it written in C.
+RSpec.describe Ovallsp::Library::Session, "a project that is partly compiled", :installed_gems do
+  around { |example| Dir.mktmpdir { |root| @root = File.realpath(root) and example.run } }
+
+  def reports(source)
+    File.write(File.join(@root, "Gemfile.lock"), "GEM\n  remote: https://rubygems.org/\n  specs:\n\nDEPENDENCIES\n")
+    analysis = build_analysis_stack
+    described_class.new(analysis: analysis, mutex: Monitor.new, logger: Ovallsp::Logger.new(io: StringIO.new),
+                        cache_root: File.join(@root, "cache")).load(@root)
+    document = Ovallsp::TextDocument.new(uri: "file:///a.rb", text: source, version: 1, language_id: "ruby")
+    analysis.replace_file(Ovallsp::ParserService.new.summarize(document))
+    Ovallsp::Diagnostics::Engine.new.analyze(
+      document: document, severities: {},
+      semantic_context: analysis.semantic_context(route_registry: Ovallsp::Routes::RouteRegistry.new)
+    ).map(&:message)
+  end
+
+  source = "class Lexicon\n  def go = native_parse(Lexicon::Node)\nend\n"
+
+  it "says nothing about what its classes lack" do
+    FileUtils.mkdir_p(File.join(@root, "ext/parser"))
+    File.write(File.join(@root, "ext/parser/extconf.rb"), "")
+
+    expect(reports(source)).to eq([])
+  end
+
+  it "says it where all of the project is Ruby" do
+    expect(reports(source)).to contain_exactly(include("native_parse"), include("Lexicon::Node"))
+  end
+end

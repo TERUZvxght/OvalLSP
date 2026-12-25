@@ -52,6 +52,26 @@ module Ovallsp
       attr_reader :final_parameters
     end
 
+    # One block handed to a method of each of several classes: what it is
+    # given is whatever any of them yields, however many have been asked.
+    class SharedBlock
+      def initialize(block)
+        @block = block
+        @given = nil
+      end
+
+      def call(parameter_types)
+        width = [parameter_types.length, @given.to_a.length].max
+        @given = Array.new(width) do |index|
+          Types.join([*(@given && [@given[index] || Types::UNKNOWN]), parameter_types[index] || Types::UNKNOWN])
+        end
+        @block.call(@given)
+      end
+
+      def called? = @block.called?
+      def final_parameters = @block.final_parameters
+    end
+
     class CallableBlock
       def initialize(&evaluate) = @evaluate = evaluate
       def call(parameter_types) = @evaluate.call(parameter_types)

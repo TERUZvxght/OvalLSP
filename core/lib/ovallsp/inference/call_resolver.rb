@@ -119,6 +119,7 @@ module Ovallsp
 
         members = union.members.reject { |member| member == Types::NIL }
                        .sort_by { |member| member.is_a?(Types::Unknown) ? 0 : 1 }
+        call = call.dup.tap { |shared| shared.block = SharedBlock.new(call.block) } if call.block && members.length > 1
         results = members.map { |member| resolve(member, call) }
         return Types::UNKNOWN if results.all?(Types::Unknown)
 
@@ -146,6 +147,9 @@ module Ovallsp
         return class_of(receiver) if asks_class?(call)
 
         receiver = Types.core("NilClass") if receiver == Types::NIL
+        # The same object, with whatever the module adds.
+        return Types.join([receiver, Types::UNKNOWN]) if call.name == :extend && !call.bare? && !Types.class_object?(receiver)
+
         dispatched = dispatched_name(call)
         return resolve(receiver, dispatched) if dispatched
 
@@ -212,7 +216,13 @@ module Ovallsp
         answer = apply_signature(inherited, receiver, call) if inherited
         return answer if answer && !answer.is_a?(Types::Unknown)
 
-        observed(receiver, call.name) || relation_as_list(receiver, call) || answer
+        observed(receiver, call.name) || relation_as_list(receiver, call) || answer || aliased(nominal, receiver, call)
+      end
+
+      # `alias send_action send`: another name for something Ruby defines.
+      def aliased(nominal, receiver, call)
+        original = nominal && @services.method_resolver&.alias_target(nominal, call.name, singleton: Types.class_object?(receiver))
+        resolve(receiver, call.dup.tap { |renamed| renamed.name = original.to_sym }) if original
       end
 
       def on_boolean(receiver, call)
@@ -223,6 +233,8 @@ module Ovallsp
       def on_class_object(receiver, call)
         nominal = Types.base_nominal(receiver.type_arg)
         return Types::UNKNOWN unless nominal
+        # Of a constant nothing declares, only what `new` makes is known.
+        return Types::UNKNOWN unless call.name == :new || @classes.heard_of?(nominal.name)
 
         own = signature_at(nominal.lookup_name, call.name, true)
         if own&.direct
@@ -240,13 +252,15 @@ module Ovallsp
 
         inherited = own || inherited_signature(nominal, call.name, singleton: true) ||
                     signature_at("::Class", call.name, false)
+        return Types::UNKNOWN if inherited && replaced?(nominal, inherited, singleton: true)
+
         answer = inherited && apply_signature(inherited, receiver, call)
         return answer if answer && !answer.is_a?(Types::Unknown)
 
-        observed(receiver, call.name) || answer
+        observed(receiver, call.name) || answer || aliased(nominal, receiver, call)
       end
 
-      ANONYMOUS_CLASS_FACTORIES = { "Struct" => %i[new], "Class" => %i[new], "Data" => %i[define] }.freeze
+      ANONYMOUS_CLASS_FACTORIES = { "Struct" => %i[new], "Class" => %i[new], "Module" => %i[new], "Data" => %i[define] }.freeze
 
       # `Struct.new(:a)` answers a class this engine has no name for yet;
       # the constant it is assigned to is what names it.
@@ -307,7 +321,14 @@ module Ovallsp
           type = analyzer.infer_call(symbol_id: symbol_id, call: call, self_type: self_type, trail: @trail,
                                      block_type: block_type) || type
         end
-        type unless type.is_a?(Types::Unknown)
+        type unless type.is_a?(Types::Unknown) || (type == Types::NIL && placeholder?(symbol_id))
+      end
+
+      # `def options; end`: there to be overridden, not to answer nil.
+      def placeholder?(symbol_id)
+        index = @services.workspace_index
+        declarations = index&.declarations_with_uri(symbol_id).to_a
+        declarations.any? && declarations.all? { |uri, declaration| ["", "nil"].include?(index.body_source(uri, declaration).to_s.strip) }
       end
 
       # A method is read as its owner's; called on a descendant, `self` and
@@ -334,10 +355,16 @@ module Ovallsp
       end
 
       # A class with a `then` of its own does not answer as `Object` does,
-      # whether or not what it does answer could be told.
-      def replaced?(nominal, signature)
-        %w[Object Kernel BasicObject].include?(bare(signature.symbol_id.owner)) &&
-          source_candidates(nominal.name, signature.symbol_id.name, false).any?
+      # whether or not what it does answer could be told. Nor does a module
+      # whose includers have one.
+      def replaced?(nominal, signature, singleton: false)
+        name = signature.symbol_id.name
+        return false if signature.direct && !%w[Object Kernel BasicObject].include?(bare(signature.symbol_id.owner))
+        return true if source_candidates(nominal.name, name, singleton).any?
+
+        !singleton && module?(nominal) && @services.workspace_index&.method_owners(name.to_s, kind: :instance_method).to_a.any? do |owner|
+          @services.hierarchy_index.alongside?(nominal.name, owner)
+        end
       end
 
       # --- signatures --------------------------------------------------
