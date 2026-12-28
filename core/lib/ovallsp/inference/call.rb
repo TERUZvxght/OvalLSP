@@ -7,8 +7,9 @@ module Ovallsp
     # One method call with everything already evaluated: what resolution
     # needs to know, with no syntax tree in it. `positionals` stops at a
     # splat, which is what `splat` records -- the count is then unknown.
+    # `original` is a call by the name an alias led to.
     Call = Struct.new(:name, :positionals, :keywords, :splat, :keyword_splat, :block, :implicit_self,
-                      :literal_arguments, keyword_init: true) do
+                      :literal_arguments, :original, keyword_init: true) do
       def self.simple(name, positionals = [], block: nil)
         new(name: name.to_sym, positionals: positionals, block: block)
       end

@@ -140,8 +140,20 @@ because a number is a claim that the thing exists.
   - found by: Task 064 W5a: vscode-languageclient protocolConverter.js asCodeAction/asWorkspaceEdit
   - A TextDocumentEdit is converted with result.replace(uri, range, newText), without retaining textDocument.version. The version check in client.js belongs to workspace/applyEdit, not this CodeAction path. W7 must drive obtaining an action, changing the buffer, then applying that old action in the real extension host before P3 stale-edit protection is claimed; server identity and serialized version tests do not prove it.
   - unverified: not yet driven against the tree
+- **One file of the parser gem is not analysed within a minute**
+  - found by: 066, opening 265 installed gems one at a time
+  - lib/gauntlet_parser.rb (123 lines) chooses among eleven generated parsers, and the whole of each is evaluated for the instance variables it leaves. Finite, since each method is kept once asked alone, and the server answers nothing else meanwhile. kramdown is the same cost in small: a completion on one of its parser's variables takes 1.9 s in a file of 39 lines.
+  - unverified: not yet driven against the tree
+- **A receiver whose type is unknown completes and defines nothing**
+  - found by: 066, the eight projects nobody had opened
+  - 56% of the calls asked about: mostly parameters. Pyright offers the right name on 80% of the same in Pygments, which has almost no annotations. Not even the methods every object has are listed.
+  - unverified: not yet driven against the tree
+- **An instance variable set to nil in one method and filled in another is reported as nil**
+  - found by: 066, haml/parser.rb line 142
+  - @filter_buffer << text has run and is reported as nil having no method <<. Money has two more: a parameter reassigned from an Array to a Hash is still reported as taking a Hash.
+  - unverified: not yet driven against the tree
 
-**Twelve items above; the rest was emptied deliberately.** The twenty-one items that had
+**Fifteen items above; the rest was emptied deliberately.** The twenty-one items that had
 accumulated by 0.3.1 were driven and dispositioned in one pass:
 fourteen became `024.306` through `024.319`, and seven left without a
 number. The seven, and why:

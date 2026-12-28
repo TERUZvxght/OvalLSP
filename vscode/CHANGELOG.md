@@ -29,6 +29,7 @@ the disproved approaches are kept below it under **Details**.
 - Pressing Enter after `def`, `class`, `do` and the like adds the `end` (`editor.formatOnType`).
 - A project on a Ruby that cannot run the server, 3.3 and older included, is served by an installed Ruby 3.4 and has its own gems read.
 - Fixed: one file saved half-written anywhere under `app/` kept the Rails application from being read until it was restarted by hand. The rest of the application is read without that file, and an application that did not start is started again when the file that stopped it is saved.
+- A program that runs the analysis out of stack costs the one answer it was asked for, not the session.
 - Fixed: on Ruby 3.3 the server started and answered almost nothing, because the parser that Ruby ships is too old.
 - New: folding, expanding a selection by syntax, go to implementation, and the type hierarchy.
 

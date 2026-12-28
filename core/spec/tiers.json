@@ -1921,5 +1921,19 @@
       "core"
     ],
     "parallel": true
+  },
+  "spec/ovallsp/diagnostics/class_new_signature_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/unbounded_recursion_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
   }
 }

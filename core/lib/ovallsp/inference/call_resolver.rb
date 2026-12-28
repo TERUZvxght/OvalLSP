@@ -220,9 +220,15 @@ module Ovallsp
       end
 
       # `alias send_action send`: another name for something Ruby defines.
+      # Followed to its end at once, so what it is called there is not
+      # followed again.
       def aliased(nominal, receiver, call)
-        original = nominal && @services.method_resolver&.alias_target(nominal, call.name, singleton: Types.class_object?(receiver))
-        resolve(receiver, call.dup.tap { |renamed| renamed.name = original.to_sym }) if original
+        return nil if nominal.nil? || call.original
+
+        target = @services.method_resolver&.alias_target(nominal, call.name, singleton: Types.class_object?(receiver))
+        return nil if target.nil? || target.overridden
+
+        resolve(receiver, call.dup.tap { |renamed| renamed.name = target.name.to_sym; renamed.original = true })
       end
 
       def on_boolean(receiver, call)

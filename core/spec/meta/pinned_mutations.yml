@@ -1736,3 +1736,27 @@
   to: "        bucket.delete(fact) if at\n"
   spec: spec/ovallsp/semantic/hierarchy_index_spec.rb
   example: "keeps what another file still says when one of them stops saying it"
+- why: "What an alias leads to is not followed again; without it two aliases that name each other run the server out of stack."
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "return nil if nominal.nil? || call.original"
+  to: "return nil if nominal.nil?"
+  spec: spec/ovallsp/unbounded_recursion_spec.rb
+  example: "ends where a subclass's alias names back what its parent's names"
+- why: "A parent's alias means the parent's method, whatever a subclass calls by that name."
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "return nil if target.nil? || target.overridden"
+  to: "return nil if target.nil?"
+  spec: spec/ovallsp/unbounded_recursion_spec.rb
+  example: "does not take a subclass's method for what the parent's alias names"
+- why: "Running out of stack is no StandardError in Ruby, and it ended the session."
+  file: core/lib/ovallsp/failures.rb
+  from: "FAILURES = [StandardError, SystemStackError].freeze"
+  to: "FAILURES = [StandardError].freeze"
+  spec: spec/ovallsp/unbounded_recursion_spec.rb
+  example: "costs a request its answer and not the session"
+- why: "rbs 4.4 says what `Class.new` takes on `Class.new` itself; read from `initialize`, every `Class.new(Parent)` is reported."
+  file: core/lib/ovallsp/diagnostics/call_checker.rb
+  from: "return found.with(signature: making_a_class) if found && found.declaration.nil? && making_a_class&.direct"
+  to: "return found.with(signature: making_a_class) if false"
+  spec: spec/ovallsp/diagnostics/class_new_signature_spec.rb
+  example: "takes the parent where `Class.new` says so"

@@ -262,6 +262,11 @@ module Ovallsp
         return :unknown if FACTORIES.include?(owner)
         return found if found && owner != "Class" && !ROOTS.include?(owner) && (found.declaration || found.signature.nil?)
 
+        # `Class.new(Parent)`: from rbs 4.4 on, `Class` says what its own
+        # `new` takes rather than what its `initialize` does.
+        making_a_class = signature_at("Class", "new", true) if bare(nominal.name) == "Class"
+        return found.with(signature: making_a_class) if found && found.declaration.nil? && making_a_class&.direct
+
         chain = @context.method_resolver.lookup_owners(nominal, singleton: false)
         initializer = nearest(chain, source_method(nominal, "initialize", false), "initialize")
         return :unknown unless initializer && enumerable?(nominal, false)

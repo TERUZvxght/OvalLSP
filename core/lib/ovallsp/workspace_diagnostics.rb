@@ -177,7 +177,7 @@ module Ovallsp
       # the funnel still reads it as a disk answer that may not speak over
       # an open buffer.
       @publish.call(uri, findings, document: document, generation: generation)
-    rescue StandardError => e
+    rescue *FAILURES => e
       # One unreadable or unparseable file must not end the pass: the
       # other several hundred are still worth reporting on.
       @logger.error("failed to compute workspace diagnostics for #{uri}: #{e.class}: #{e.message}")

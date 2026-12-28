@@ -64,6 +64,11 @@ module Ovallsp
 
       attr_reader :hierarchy_index
 
+      # What a name is another name for. `overridden` is whether something
+      # nearer the receiver than where the alias was written has a method of
+      # that name too, which the alias does not mean.
+      AliasTarget = Data.define(:name, :rank, :overridden)
+
       # What `name` was aliased from, somewhere in the receiver's ancestry.
       def alias_target(receiver_type, name, singleton: false)
         nominal = base_nominal(receiver_type)
@@ -521,7 +526,9 @@ module Ovallsp
         target = chain_alias_target(entries, method_name, singleton)
         return [] unless target
 
-        entries.each_with_index.filter_map { |entry, rank| build_candidate(entry, target, singleton, rank) }
+        entries.each_with_index.drop(target.rank).filter_map do |entry, rank|
+          build_candidate(entry, target.name, singleton, rank)
+        end
       end
 
 
@@ -605,22 +612,47 @@ module Ovallsp
       # and both copies were wrong for the tail.
       def symbol_kind_for(entry, singleton) = entry.declaration_kind(singleton: singleton)
 
-      # The name the nearest ancestor's alias points at, or nil where no
-      # ancestor aliases this name. Nearest wins because Ruby binds an
-      # alias at the point it is written, so a subclass's alias shadows
-      # one further up.
+      # The method an alias is another name for, or nil where no ancestor
+      # aliases this name. Nearest wins because Ruby binds an alias at the
+      # point it is written, so a subclass's alias shadows one further up --
+      # and for the same reason what it names is looked for from there on:
+      # `alias_method :parse_context, :options` under a parent that has
+      # `alias_method :options, :parse_context` is the parent's
+      # `parse_context`, not its own.
       #
-      # A self-alias is refused rather than followed: it would make the
-      # second pass identical to the first.
+      # Nil too where the names only lead back to each other. An alias of
+      # the name itself is passed over: it says nothing.
       def chain_alias_target(entries, method_name, singleton)
-        entries.each do |entry|
-          next unless entry.identified?
+        name = method_name
+        rank = 0
+        followed = Set.new
+        while (found = nearest_alias(entries, name, singleton, rank))
+          fact, at = found
+          break if !followed.empty? && (rank..at).any? { |index| declares?(entries[index], name, singleton) }
+          return nil unless followed.add?([name, at])
 
-          fact = @hierarchy_index.aliases(entry.name)
-                                 .find { |f| f.new_name == method_name && f.singleton == singleton }
-          return fact.old_name if fact && fact.old_name != method_name
+          name = fact.old_name
+          rank = at
+        end
+        return nil if followed.empty?
+
+        nearer = entries.first(rank)
+        AliasTarget.new(name: name, rank: rank, overridden: nearer.any? { |entry| declares?(entry, name, singleton) })
+      end
+
+      def nearest_alias(entries, name, singleton, from)
+        (from...entries.size).each do |rank|
+          next unless entries[rank].identified?
+
+          fact = @hierarchy_index.aliases(entries[rank].name)
+                                 .find { |f| f.new_name == name && f.singleton == singleton && f.old_name != name }
+          return [fact, rank] if fact
         end
         nil
+      end
+
+      def declares?(entry, name, singleton)
+        entry.identified? && !declared_method(entry.name, symbol_kind_for(entry, singleton), name).nil?
       end
 
       # A single level of `alias`/`alias_method` indirection: if `owner`

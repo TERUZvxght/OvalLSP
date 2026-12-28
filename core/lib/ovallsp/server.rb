@@ -493,7 +493,7 @@ module Ovallsp
       @logger.warn("#{method} refused: #{e.message}")
       respond_error(id, code: REQUEST_FAILED, message: e.message) if id
       nil
-    rescue StandardError => e
+    rescue *FAILURES => e
       handle_dispatch_error(method, id, e)
       nil
     end
@@ -648,7 +648,7 @@ module Ovallsp
       # same text opened from disk must still say what Ruby says.
       publish_findings(document.uri, Diagnostics::MidEditCall.filter(findings, document),
                        document: document, configuration: configuration)
-    rescue StandardError => e
+    rescue *FAILURES => e
       @logger.error("failed to compute diagnostics for #{document.uri}: #{e.class}: #{e.message}")
     ensure
       # Outside the rescue above, which is about computing *this*
@@ -949,7 +949,7 @@ module Ovallsp
 
         run_one_workspace_pass
       end
-    rescue StandardError => e
+    rescue *FAILURES => e
       @logger.error("workspace diagnostics pass failed: #{e.class}: #{e.message}")
       @workspace_pass_mutex.synchronize { @workspace_pass_running = false }
     end

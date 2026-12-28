@@ -261,7 +261,7 @@ module Ovallsp
 
     def safely
       yield
-    rescue StandardError
+    rescue *FAILURES
       nil
     end
   end

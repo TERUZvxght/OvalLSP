@@ -229,7 +229,7 @@ module Ovallsp
         yield @trail
       rescue BudgetExceeded
         nil
-      rescue StandardError => e
+      rescue *FAILURES => e
         # Contained to the one body it happened in: everything unread there
         # stays unknown, and `failures` says why.
         @failures << e
