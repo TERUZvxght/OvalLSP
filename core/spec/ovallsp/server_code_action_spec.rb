@@ -131,7 +131,7 @@ RSpec.describe "Ovallsp::Server textDocument/codeAction" do
     {
       "json" => ['puts JSON.generate({a: 1})', "{\"a\":1}\n"],
       "uri" => ['puts URI.parse("https://example.test").host', "example.test\n"],
-      "pathname" => ['puts Pathname.new("a").to_s', "a\n"]
+      "digest" => ['puts Digest::MD5.hexdigest("a")', "0cc175b9c0f1b6a831c399e269772661\n"]
     }.each do |path, (expression, expected)|
       it "offers #{path} without a diagnostic and the versioned edit runs in isolated Ruby" do
         source = "#{expression}\n"

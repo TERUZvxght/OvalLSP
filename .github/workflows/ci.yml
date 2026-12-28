@@ -270,6 +270,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BUNDLE_GEMFILE: ${{ github.workspace }}/core/gemfiles/oldest.gemfile
+      # prism 1.2.0 builds itself with `-Werror`, and the runner's compiler
+      # warns about two lines of it that were fine when it came out.
+      CFLAGS: "-Wno-error=dangling-pointer"
     steps:
       - uses: actions/checkout@v4
 

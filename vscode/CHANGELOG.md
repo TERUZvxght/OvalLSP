@@ -26,7 +26,7 @@ the disproved approaches are kept below it under **Details**.
 - Completion no longer waits for the diagnostics of the file, nor for hundreds of methods that call each other to be worked out again after each keystroke.
 - A line you are still typing (`if width.`) no longer costs the rest of its class: what follows keeps its class and its types.
 - An instance variable read by a method in another file has the type it is assigned; before, `def width = @width` answered that the type was partly unknown, and calls on it were not checked.
-- Quick fixes: replace a misspelt name with the closest one, define a missing method on a class or on `self`, and `Add require` for the whole standard library in any project that is not Rails.
+- Quick fixes: replace a misspelt name with the closest one, define a missing method on a class or on `self`, and `Add require` for the whole standard library in any project that is not Rails. It is not offered for `Pathname` on Ruby 4.0, which needs none.
 - Signatures that gems ship in `sig/`, or that `rbs collection` installed, are used.
 - Controllers, jobs and mailers are checked against the running application, so what a gem adds to them is known.
 - Pressing Enter after `def`, `class`, `do` and the like adds the `end` (`editor.formatOnType`).

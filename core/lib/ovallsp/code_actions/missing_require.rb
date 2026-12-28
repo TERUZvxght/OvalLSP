@@ -27,13 +27,18 @@ module Ovallsp
         "Observable" => "observer", "Prime" => "prime", "Vector" => "matrix"
       }.freeze
 
+      # What a Ruby has without asking, from that version on.
+      BUILT_IN = { "Pathname" => 4 }.freeze
+
       module_function
 
       # `Net::HTTP::Get` needs what `Net::HTTP` does. The block answers
       # whether the project may load a gem of a name.
-      def feature(written)
+      def feature(written, ruby: RUBY_VERSION)
         segments = written.delete_prefix("::").split("::")
         known = segments.length.downto(1).map { |count| segments.first(count).join("::") }
+        return if known.any? { |name| BUILT_IN.key?(name) && ruby.to_i >= BUILT_IN[name] }
+
         found = known.filter_map { |name| FEATURES[name] }.first and return found
 
         known.filter_map { |name| GEMS[name] }.find { |gem| yield gem }

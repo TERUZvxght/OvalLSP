@@ -1994,3 +1994,9 @@
   to: "budget: @budget,"
   spec: spec/ovallsp/server_answers_first_spec.rb
   example: "counts what reading a method for each call's arguments takes"
+- why: "Nothing is required for a constant that a Ruby has without asking."
+  file: core/lib/ovallsp/code_actions/missing_require.rb
+  from: "        return if known.any? { |name| BUILT_IN.key?(name) && ruby.to_i >= BUILT_IN[name] }\n"
+  to: ""
+  spec: spec/ovallsp/code_actions/missing_require_spec.rb
+  example: "names none for what a Ruby has without asking"
