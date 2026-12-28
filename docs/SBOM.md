@@ -19,9 +19,9 @@ is intentionally excluded.
 | RubyGems | rbs | 4.0.3 | BSD-2-Clause |
 | RubyGems | tsort | 0.2.0 | Ruby |
 | npm | balanced-match | 1.0.2 | MIT |
-| npm | brace-expansion | 2.1.2 | MIT |
+| npm | brace-expansion | 2.1.8 | MIT |
 | npm | minimatch | 5.1.9 | ISC |
-| npm | semver | 7.8.5 | ISC |
+| npm | semver | 7.8.6 | ISC |
 | npm | vscode-jsonrpc | 8.2.0 | MIT |
 | npm | vscode-languageclient | 9.0.1 | MIT |
 | npm | vscode-languageserver-protocol | 3.17.5 | MIT |
