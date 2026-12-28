@@ -159,6 +159,9 @@ module Ovallsp
         return :unknown if found && ROOTS.include?(bare(found.owner)) && !ROOTS.include?(bare(nominal.name)) &&
                            !enumerable?(nominal, singleton)
         return found if found
+        # Nor does `Class` say what a class made at run time answers to:
+        # `Class.new(Parent)` has whatever `Parent` has.
+        return :unknown if %w[Class Module].include?(bare(nominal.name)) && !singleton
         # Rails' times answer `is_a?(Time)` and more methods than one.
         return :unknown if bare(nominal.name) == "Time" && @context.workspace_index.type_kind("::ActiveSupport::TimeWithZone")
         return by_model(nominal, name, singleton) if record?(nominal.name)

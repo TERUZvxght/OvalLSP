@@ -13,9 +13,18 @@
 #   # => [Failure, Object]
 #   # => wrong number of arguments (given 2, expected 0..1)
 #   # ruby 3.4.10
+#
+#   $ ruby -e '
+#   class Strainer; def self.add_filter(f) = f; end
+#   made = Class.new(Strainer)
+#   p [made.class, made.add_filter(1)]
+#   '
+#   # => [Class, 1]
+#   # ruby 3.4.10
 RSpec.describe "Ovallsp::Diagnostics::Engine and Class.new" do
-  def messages(signatures)
-    source = "class Failure < StandardError\nend\nRefused = Class.new(Failure)\nPlain = Class.new\nClass.new(Failure, 1)\n"
+  CLASS_NEW_SOURCE = "class Failure < StandardError\nend\nRefused = Class.new(Failure)\nPlain = Class.new\nClass.new(Failure, 1)\n"
+
+  def messages(signatures, source = CLASS_NEW_SOURCE)
     document = Ovallsp::TextDocument.new(uri: "file:///a.rb", text: source, version: 1, language_id: "ruby")
     stack = Ovallsp::AnalysisStack.build(signatures: signatures)
     stack.replace_file(Ovallsp::ParserService.new.summarize(document))
@@ -44,5 +53,11 @@ RSpec.describe "Ovallsp::Diagnostics::Engine and Class.new" do
 
       expect(messages(signatures)).to eq(surplus)
     end
+  end
+
+  it "leaves what the parent has to the class made from it, and still reads other receivers" do
+    source = "class Strainer\n  def self.add_filter(f) = f\nend\nmade = Class.new(Strainer)\nmade.add_filter(1)\n1.add_filter(1)\n"
+
+    expect(messages(AnalysisStackHelper.shared_signatures, source)).to eq([[5, "Integer has no method named `add_filter`"]])
   end
 end

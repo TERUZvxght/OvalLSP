@@ -1760,3 +1760,9 @@
   to: "return found.with(signature: making_a_class) if false"
   spec: spec/ovallsp/diagnostics/class_new_signature_spec.rb
   example: "takes the parent where `Class.new` says so"
+- why: "A class made at run time has its parent's methods, which `Class` knows nothing of."
+  file: core/lib/ovallsp/diagnostics/call_checker.rb
+  from: "return :unknown if %w[Class Module].include?(bare(nominal.name)) && !singleton\n"
+  to: "\n"
+  spec: spec/ovallsp/diagnostics/class_new_signature_spec.rb
+  example: "leaves what the parent has to the class made from it, and still reads other receivers"
