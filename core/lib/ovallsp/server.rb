@@ -125,7 +125,8 @@ module Ovallsp
       @shutdown_received = false
       @query_service = Semantic::QueryService.new(
         local_inferencer: @local_inferencer, method_resolver: @method_resolver, model_registry: @model_registry,
-        signatures: @signatures, workspace_index: @workspace_index
+        signatures: @signatures, workspace_index: @workspace_index,
+        guessing_inferencer: @analysis.guessing_inferencer
       )
       @workspace_diagnostics = WorkspaceDiagnostics.new(
         analyze: method(:workspace_findings_for),
@@ -572,7 +573,7 @@ module Ovallsp
     end
 
     def reindex(document)
-      summary = @parser_service.summarize(document)
+      summary = @parser_service.summarize(UnfinishedLine.finish(document))
       if apply_file_summary(summary)
         invalidate_stale_observations
         note_analysis_needed(document.uri)
@@ -619,13 +620,51 @@ module Ovallsp
         taken
       end
 
-      pending.each do |uri|
-        document = @document_store.fetch(uri: uri)
-        next unless document
+      until pending.empty?
+        document = @document_store.fetch(uri: pending.first)
+        break if document && !analysed_undisturbed?(document)
 
-        publish_diagnostics(document)
+        @getting_ready = pending.shift
       end
+      pending.each { |uri| note_analysis_needed(uri) }
+      get_ready if pending.empty? && @getting_ready
     end
+
+    # What was edited last is what is asked about next.
+    def get_ready
+      uri = @getting_ready
+      @getting_ready = nil
+      document = analyzable_document(@document_store.fetch(uri: uri))
+      giving_way { with_index_snapshot { @query_service.get_ready(document) } } if document
+    rescue Interrupted
+      @getting_ready = uri
+    rescue *FAILURES => e
+      @logger.error("failed to get ready for #{uri}: #{e.class}: #{e.message}")
+    end
+
+    def giving_way(&) = Interruption.when(-> { @reader.input_ready? }, &)
+
+    # The diagnostics of a buffer are nobody's question, and may take
+    # seconds where many methods lean on each other: whoever does ask is
+    # answered first, and they are begun again -- unless nobody has left time
+    # for any this long, in seconds.
+    LONGEST_WAIT = 10
+
+    def analysed_undisturbed?(document)
+      if @put_off_since && seconds - @put_off_since >= LONGEST_WAIT
+        publish_diagnostics(document)
+      else
+        giving_way { publish_diagnostics(document) }
+      end
+      @put_off_since = nil
+      true
+    rescue Interrupted
+      @put_off_since ||= seconds
+      @local_inferencer.forget
+      false
+    end
+
+    def seconds = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     def publish_diagnostics(document)
       return if @library.include?(document.uri)
@@ -1572,16 +1611,30 @@ module Ovallsp
     # When one of those changes, everything the workspace was found to
     # answer is asked again; otherwise only what leaned on a body that did.
     # A keystroke in one method leaves its neighbours' answers standing.
-    def invalidate_summaries_for(before, after, reshaped)
-      earlier, later = [before, after].map { |side| side.to_set { |found| [found.symbol_id, found.body_source] } }
-      return @method_summary_store.clear_workspace if reshaped || members_named(earlier - later) != members_named(later - earlier)
+    def invalidate_summaries_for(uri, before, after, reshaped)
+      return @method_summary_store.clear_workspace if reshaped
 
-      @method_summary_store.invalidate((earlier ^ later).map(&:first))
+      earlier, later = [before, after].map { |side| side.to_set { |found| [found.symbol_id, found.body_source] } }
+      gone = earlier - later
+      come = later - earlier
+      @method_summary_store.invalidate((gone + come).map(&:first).uniq + assigned_differently(gone, come),
+                                       before: before.group_by(&:symbol_id).transform_values { |found| [uri, found] })
+    end
+
+    # The variables a method assigns now and did not before, or the reverse:
+    # whoever asked what one of them holds has another method to ask.
+    def assigned_differently(gone, come)
+      (assigned_in(gone) ^ assigned_in(come)).map { |_, name| [:variable, name] }.uniq
+    end
+
+    def assigned_in(bodies)
+      bodies.flat_map do |id, body|
+        text = body.to_s
+        text.scan(/@{1,2}[a-zA-Z_]\w*/).uniq.select { |name| Inference::MemberVariables.assigns?(text, name) }.map { |name| [id, name] }
+      end.to_set
     end
 
     def generated_shape(summary) = (summary&.generated_method_facts || []).map { |fact| fact.with(source_location: nil) }.to_set
-
-    def members_named(bodies) = bodies.to_h { |id, body| [id, body.to_s.scan(/@{1,2}[a-zA-Z_]\w*/).to_set] }.reject { |_, names| names.empty? }
 
     # The installed gems, read and indexed behind everything else: what
     # makes `params`, a superclass's methods and a jump into a gem work
@@ -1722,7 +1775,7 @@ module Ovallsp
         @file_summaries[summary.uri] = summary
         declarations_changed = dependable_shape(previous_declarations, previous_summary) !=
                                dependable_shape(summary.declarations, summary)
-        invalidate_summaries_for(previous_declarations, summary.declarations,
+        invalidate_summaries_for(summary.uri, previous_declarations, summary.declarations,
                                  declarations_changed || generated_shape(previous_summary) != generated_shape(summary))
         @generated_method_index.replace_file(uri: summary.uri, facts: summary.generated_method_facts)
         mark_reference_index_dirty
@@ -1801,7 +1854,8 @@ module Ovallsp
     def dependable_shape(declarations, summary)
       [declaration_set(declarations),
        (summary&.ancestor_facts || []).map { |fact| [fact.owner, fact.relation, fact.target] }.to_set,
-       (summary&.alias_facts || []).map { |fact| [fact.owner, fact.new_name, fact.old_name, fact.singleton] }.to_set]
+       (summary&.alias_facts || []).map { |fact| [fact.owner, fact.new_name, fact.old_name, fact.singleton] }.to_set,
+       (summary&.open_surface_owners || []).to_set]
     end
 
     # "ColdIndexer did not visit it" is not the same fact as "it was
@@ -2443,7 +2497,22 @@ module Ovallsp
       return here unless here.empty?
 
       lexical = @workspace_index.find_by_simple_name(word).map { |match| { uri: match[:uri], range: match[:range] } }
-      (lexical + route_helper_definitions(word)).uniq
+      found = (lexical + route_helper_definitions(word)).uniq
+      found.empty? && receiver_dot_before?(document, position) ? same_named_methods(document, position, word) : found
+    end
+
+    MAX_SAME_NAMED = 20
+
+    # Where nothing says what the receiver is, every method it could be, for
+    # the reader to pick from. A receiver that is known and has no such
+    # method is given nothing.
+    def same_named_methods(document, position, word)
+      return [] if receiver_known?(document, position)
+
+      found = @workspace_index.instance_methods_named(word)
+      own = found.reject { |entry| @workspace_index.library?(entry[:uri]) }
+      found = own unless own.empty?
+      found.length > MAX_SAME_NAMED ? [] : found
     end
 
     # What the syntax tree says the cursor is on: a variable, a constant,
@@ -3859,8 +3928,9 @@ module Ovallsp
     MEMBER_ON_ONE_BRANCH = 1
 
     def member_completion_items(document, position, prefix)
-      receiver_type = receiver_type_before_dot(document, position)
-      return [] unless receiver_type
+      return [] unless receiver_dot_before?(document, position)
+
+      receiver_type = at_least_an_object(receiver_type_before_dot(document, position))
 
       # **The one enumeration with a receiver in front of it.** Ruby
       # refuses a private method called that way, and RBS says which
@@ -3883,6 +3953,13 @@ module Ovallsp
         snippet = completion_snippet(member)
         item.merge(snippet ? { insertText: snippet, insertTextFormat: SNIPPET_INSERT_FORMAT } : {})
       end
+    end
+
+    # Whatever a value nothing says the type of turns out to be, it answers
+    # what every object does.
+    def at_least_an_object(type)
+      members = type.is_a?(Types::Union) ? type.members : [type || Types::UNKNOWN]
+      Types.normalize_union(members.map { |member| member.is_a?(Types::Unknown) ? Types.core("Object") : member })
     end
 
     # LSP InsertTextFormat.Snippet: `$1`/`${1:name}` become tab stops
@@ -4366,7 +4443,13 @@ module Ovallsp
       left.positive? && text[left - 1] == "." && (left < 2 || text[left - 2] != ".")
     end
 
-    def receiver_type_before_dot(document, position)
+    def receiver_known?(document, position)
+      type = receiver_type_before_dot(document, position, likely: false)
+      !type.nil? && !(type.is_a?(Types::Union) && type.members.any?(Types::Unknown))
+    end
+
+    # `likely` takes a guess where nothing says: for offering, not telling.
+    def receiver_type_before_dot(document, position, likely: true)
       text = document.text
       offset = document.position_to_char_offset(position)
 
@@ -4397,7 +4480,12 @@ module Ovallsp
       # produced the disagreement it had just spent the release removing
       # elsewhere: the `@` popup said `Article` and `@article.` a
       # keystroke later offered nothing.
-      type = @query_service.type_at(document, dot_position, initial_env: view_initial_env(document.uri))
+      environment = view_initial_env(document.uri)
+      type = if likely
+               @query_service.likely_type_at(document, dot_position, initial_env: environment)
+             else
+               @query_service.type_at(document, dot_position, initial_env: environment)
+             end
       type == Types::UNKNOWN ? nil : type
     end
 

@@ -138,6 +138,7 @@ suite in step: every row must have an example, every example a row.
 | C20 | Types `.` after an object whose class comes from an installed gem | the methods the gem's source defines | PASS |
 | C21 | Types `.` after a query of a model, whether or not the application is running | the model's scopes and class methods, beside what every query answers | PASS |
 | C22 | Types `.` after a local that a partial is given (`article.` in `_article.html.erb`) | the members of what the `render` calls that draw the partial pass it | PASS |
+| C23 | Types `.` after a parameter nothing gives a type (`def ship(order)`, then `order.`) | the members of the class its name names (`Order`), or of the class that has everything the method calls on it; failing both, what every object answers. An offer to choose from: nothing is reported on the strength of it | PASS |
 
 C4, C5 and C6 were all broken and are now fixed. C5/C6 shared one cause:
 a bare constant inferred as `Unknown`, so nothing downstream ever saw a
@@ -160,6 +161,7 @@ which is what it is for.
 | D7 | Go to definition on `super`, on `&:name`, or on the method a callback names | the method that will be called | PASS |
 | D8 | Go to definition on the string of a `require_relative` or a `render` | the file it names | PASS |
 | D9 | Go to implementation on a class or a method | every subclass, or every place below the class that writes the method again | PASS |
+| D10 | Go to definition on a method called on something of unknown type | every method of that name, the workspace's own first; nothing where the type is known and has no such method | PASS |
 
 ## Diagnostics
 

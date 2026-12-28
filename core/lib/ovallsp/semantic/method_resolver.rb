@@ -504,8 +504,17 @@ module Ovallsp
 
       def base_nominal(type) = Types.base_nominal(type)
 
+      # Asked for the same few hundred names again and again while a class
+      # is being read, so kept until an index changes.
       def candidates_for_type(nominal, method_name, context)
         singleton = context[:singleton] == true
+        now = [@workspace_index.generation, @hierarchy_index.generation, gem_index]
+        held = @candidates
+        held = @candidates = [now, {}] unless held && held.first == now
+        held.last[[nominal.name, method_name, singleton]] ||= find_candidates(nominal, method_name, singleton).freeze
+      end
+
+      def find_candidates(nominal, method_name, singleton)
         entries = @hierarchy_index.ancestors(nominal.name, singleton: singleton)
 
         found = entries.each_with_index.filter_map do |entry, rank|
@@ -527,12 +536,12 @@ module Ovallsp
         return [] unless target
 
         entries.each_with_index.drop(target.rank).filter_map do |entry, rank|
-          build_candidate(entry, target.name, singleton, rank)
+          build_candidate(entry, target.name, singleton, rank, followed: true)
         end
       end
 
-
-      def build_candidate(entry, method_name, singleton, rank)
+      # `followed` where the name is what its aliases already led to.
+      def build_candidate(entry, method_name, singleton, rank, followed: false)
         # A nameless entry is what `HierarchyIndex` records for a parent it
         # cannot identify -- `class Foo < <expression>`, or a name that
         # only resolves by substituting a different class. It names no
@@ -546,7 +555,7 @@ module Ovallsp
         return nil unless entry.identified?
 
         kind = symbol_kind_for(entry, singleton)
-        resolved_name = resolve_alias(entry.name, method_name, kind)
+        resolved_name = followed ? method_name : resolve_alias(entry.name, method_name, kind)
         symbol_id = Index::SymbolId.new(kind: kind, owner: entry.name, name: resolved_name, discriminator: nil)
         decls = @workspace_index.declarations_with_uri(symbol_id)
         return gem_candidate(entry, resolved_name, symbol_id, rank) if decls.empty?
@@ -620,13 +629,17 @@ module Ovallsp
       # `alias_method :options, :parse_context` is the parent's
       # `parse_context`, not its own.
       #
+      # And `alias_method :plainly, :weigh` before `alias_method :weigh,
+      # :or_nil` is what `weigh` was until then.
+      #
       # Nil too where the names only lead back to each other. An alias of
       # the name itself is passed over: it says nothing.
       def chain_alias_target(entries, method_name, singleton)
         name = method_name
         rank = 0
         followed = Set.new
-        while (found = nearest_alias(entries, name, singleton, rank))
+        fact = nil
+        while (found = nearest_alias(entries, name, singleton, rank, before: fact))
           fact, at = found
           break if !followed.empty? && (rank..at).any? { |index| declares?(entries[index], name, singleton) }
           return nil unless followed.add?([name, at])
@@ -640,11 +653,11 @@ module Ovallsp
         AliasTarget.new(name: name, rank: rank, overridden: nearer.any? { |entry| declares?(entry, name, singleton) })
       end
 
-      def nearest_alias(entries, name, singleton, from)
+      def nearest_alias(entries, name, singleton, from, before: nil)
         (from...entries.size).each do |rank|
           next unless entries[rank].identified?
 
-          fact = @hierarchy_index.aliases(entries[rank].name)
+          fact = @hierarchy_index.aliases(entries[rank].name).take_while { |f| !f.equal?(before) }
                                  .find { |f| f.new_name == name && f.singleton == singleton && f.old_name != name }
           return [fact, rank] if fact
         end

@@ -17,6 +17,11 @@ module Ovallsp
     end
     UNKNOWN = Unknown.new.freeze
 
+    # Unknown to everybody who asks, and not yet the last word: what a
+    # method answers while it is still being read. A union drops it, since
+    # whatever else is in there is what is known so far.
+    PENDING = Unknown.new.freeze
+
     class NilType
       def to_s
         "nil"
@@ -213,6 +218,8 @@ module Ovallsp
     end
 
     MAX_UNION_MEMBERS = 12
+    MAX_NESTING = 3
+    MAX_WEIGHT = 60
 
     # A normalized set of >= 2 distinct member types. Never nests another
     # Union — use Types.normalize_union to build one safely.
@@ -342,6 +349,10 @@ module Ovallsp
       # to the plain one threw away the ability to resolve anything called
       # on the result.
       flattened = flattened.reject { |t| t.is_a?(Never) }
+      settled = flattened.reject { |t| t.equal?(PENDING) }
+      return PENDING if settled.empty? && !flattened.empty?
+
+      flattened = settled
       generics = flattened.grep(Generic)
       informative = generics.reject { |t| t.type_args.all?(Unknown) }.map(&:name)
       unknown_generic = generics.map(&:name) - informative
@@ -413,6 +424,111 @@ module Ovallsp
       when Array then elements.map { |type| substitute(type, bindings) }
       when Hash then elements.transform_values { |type| substitute(type, bindings) }
       end
+    end
+
+    # `type` with nothing in it still being found out.
+    def concluded(type)
+      case type
+      when PENDING then UNKNOWN
+      when Generic
+        elements = type.elements
+        elements = elements.map { |element| concluded(element) } if elements.is_a?(Array)
+        elements = elements.transform_values { |element| concluded(element) } if elements.is_a?(Hash)
+        type.with(type_args: type.type_args.map { |arg| concluded(arg) }, elements: elements)
+      when Union then normalize_union(type.members.map { |member| concluded(member) })
+      when ProcType
+        ProcType.new(parameters: type.parameters.map { |p| concluded(p) }, return_type: concluded(type.return_type))
+      else type
+      end
+    end
+
+    # `type` with nothing said below `depth` containers in: a method that
+    # wraps what it answered last time answers something new every time.
+    # Inside a container, a list of one thing or a list of another is a
+    # list of either: each kept apart doubles what the next one holds.
+    # A list or a hash of lists or hashes doubles with every level, so what
+    # is still too much to read at that depth is cut at a lesser one.
+    def bounded(type)
+      nesting(type) <= MAX_NESTING ? readable(type) : lessened(type)
+    end
+
+    # `type`, unless there is more of it than anybody could read.
+    def readable(type) = weight(type) <= MAX_WEIGHT ? type : lessened(type)
+
+    def lessened(type)
+      MAX_NESTING.downto(0).lazy.map { |depth| cut(type, depth) }.find { |cut| weight(cut) <= MAX_WEIGHT } || UNKNOWN
+    end
+
+    # How many types are written in `type`, counted no further than needed.
+    def weight(type, limit = MAX_WEIGHT)
+      parts(type).reduce(1) do |sum, part|
+        break sum if sum > limit
+
+        sum + weight(part, limit - sum)
+      end
+    end
+
+    def nesting(type)
+      within = parts(type).map { |part| nesting(part) }.max || 0
+      type.is_a?(Generic) && !class_object?(type) ? within + 1 : within
+    end
+
+    def parts(type)
+      case type
+      when Generic then type.type_args
+      when Union then type.members
+      when ProcType then [*type.parameters, type.return_type]
+      else []
+      end
+    end
+
+    def cut(type, depth)
+      case type
+      when Generic
+        return type if class_object?(type)
+        return type.with(type_args: [UNKNOWN], elements: nil) if depth.zero?
+
+        type.with(type_args: type.type_args.map { |arg| cut(arg, depth - 1) }, elements: nil)
+      when Union
+        members = depth < MAX_NESTING ? one_of_each(type.members) : type.members
+        normalize_union(members.map { |member| cut(member, depth) })
+      else type
+      end
+    end
+
+    def one_of_each(members)
+      containers, others = members.partition { |member| member.is_a?(Generic) && !class_object?(member) }
+      others + containers.group_by { |one| [one.name, one.rooted, one.type_args.length] }.map do |_, same|
+        next same.first if same.one?
+
+        same.first.with(type_args: same.map(&:type_args).transpose.map { |args| normalize_union(args) }, elements: nil)
+      end
+    end
+
+    # Equal in everything that is known of them, a literal's value and its
+    # elements included, which `==` leaves out.
+    def identical?(one, other)
+      return true if one.equal?(other)
+      return false unless one.class == other.class
+
+      case one
+      when Nominal then one.name == other.name && one.rooted == other.rooted && one.literal == other.literal
+      when Generic
+        one.name == other.name && one.rooted == other.rooted && all_identical?(one.type_args, other.type_args) &&
+          all_identical?(one.elements, other.elements)
+      when Union then all_identical?(one.members, other.members)
+      when ProcType
+        all_identical?(one.parameters, other.parameters) && identical?(one.return_type, other.return_type)
+      else one == other
+      end
+    end
+
+    # The same for a list of types, for named ones, and for none.
+    def all_identical?(some, others)
+      return some == others unless some.is_a?(Enumerable) && some.class == others.class && some.size == others.size
+      return some.all? { |name, type| others.key?(name) && identical?(type, others[name]) } if some.is_a?(Hash)
+
+      some.zip(others).all? { |one, other| identical?(one, other) }
     end
   end
 end

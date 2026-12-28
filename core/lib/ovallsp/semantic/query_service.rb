@@ -60,8 +60,10 @@ module Ovallsp
     # error — matching the same "degrade, never crash" posture every
     # other subsystem in this codebase already follows.
     class QueryService
-      def initialize(local_inferencer:, method_resolver: nil, model_registry: nil, signatures: nil, workspace_index: nil)
+      def initialize(local_inferencer:, method_resolver: nil, model_registry: nil, signatures: nil, workspace_index: nil,
+                     guessing_inferencer: nil)
         @local_inferencer = local_inferencer
+        @guessing_inferencer = guessing_inferencer
         @method_resolver = method_resolver
         @model_registry = model_registry
         @signatures = signatures
@@ -75,6 +77,45 @@ module Ovallsp
       def type_at(document, position, initial_env: {}, budget: nil)
         @local_inferencer.infer_at(document, position, initial_env: initial_env, max_steps: budget)
       end
+
+      # The type of the expression, or what it most likely is where nothing
+      # says. For offering something to choose from, never for asserting.
+      # And soon: what would have to be worked out from far away can wait
+      # for the diagnostics to do it.
+      def likely_type_at(document, position, initial_env: {})
+        unless behind?
+          type = @local_inferencer.infer_at(document, position, initial_env: initial_env, followed_steps: OFFERING_STEPS)
+          return type unless @guessing_inferencer && (type.is_a?(Types::Unknown) || Types.remove_nil(type).is_a?(Types::Unknown))
+        end
+
+        @guessing_inferencer.infer_at(document, position, initial_env: initial_env, followed_steps: OFFERING_STEPS)
+      end
+
+      # The names in scope, for offering them.
+      def likely_scope_at(document, position, initial_env: {})
+        (behind? ? @guessing_inferencer : @local_inferencer)
+          .scope_at(document, position, initial_env: initial_env, followed_steps: OFFERING_STEPS)
+      end
+
+      # Finds out what will be asked about `document`, while nobody is
+      # asking: the diagnostics have read none of it while a line is half
+      # written, and never what is guessed.
+      def get_ready(document)
+        both = [@local_inferencer, @guessing_inferencer].compact
+        both.each do |inferencer|
+          inferencer.forget_hurried
+          inferencer.services.method_analyzer&.catch_up { inferencer.analysis_of(document).read_through }
+        end
+      rescue Interrupted
+        both.each(&:forget)
+        raise
+      end
+
+      # About a sixth of a second.
+      OFFERING_STEPS = 5_000
+
+      def behind? = !@guessing_inferencer.nil? && @local_inferencer.services.method_analyzer&.behind?
+      private :behind?
 
       # The names in scope at a position, rather than the type of the
       # expression there -- what completion from a bare prefix needs

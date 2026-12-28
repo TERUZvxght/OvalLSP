@@ -1119,8 +1119,10 @@ the same three files:
 An edit now keeps what is known of the methods it did not touch, and a
 method whose answer is cut short wherever it is reached from is asked about
 once on its own and kept. What keeps this open: two of the three are over
-300 ms, the first analysis of a file is two to three times these, and one
-that has started is not interrupted.
+300 ms, and the first analysis of a file is two to three times these. One
+that has started now gives way to the next request (`Ovallsp::Interruption`)
+and is begun again, unless ten seconds have gone by that way
+(`core/spec/ovallsp/server_answers_first_spec.rb`).
 
 ## 024.62 Two per-file stores are separated by nothing but their payload
 

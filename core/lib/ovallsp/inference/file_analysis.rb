@@ -33,11 +33,12 @@ module Ovallsp
 
       attr_reader :uri, :root, :failures
 
-      def initialize(uri:, root:, services:, initial_env: {}, max_steps: DEFAULT_STEPS)
+      def initialize(uri:, root:, services:, initial_env: {}, max_steps: DEFAULT_STEPS, followed_steps: nil)
         @uri = uri
         @root = root
         @services = services
         @max_steps = max_steps
+        @allowance = followed_steps ? Budget.brief(followed_steps) : {}
         @types = {}.compare_by_identity
         @calls = {}.compare_by_identity
         @scopes = []
@@ -149,9 +150,12 @@ module Ovallsp
         names.uniq
       end
 
+      # Reads all of it, for whoever asks next.
+      def read_through = @monitor.synchronize { prepare_all }
+
       private
 
-      def new_trail = Trail.new(budget: Budget.new(@max_steps))
+      def new_trail = Trail.new(budget: Budget.new(@max_steps, **@allowance))
 
       def each_definition(owner, singleton)
         @definitions.dup.each do |definition|

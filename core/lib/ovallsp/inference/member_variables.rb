@@ -18,10 +18,6 @@ module Ovallsp
         @scopes = {}
       end
 
-      # Whether what is read while part of the answer is missing is read
-      # again once it is there.
-      def rereads? = !@local.nil?
-
       # Follows whichever evaluation is asking.
       attr_writer :trail
 
@@ -53,7 +49,7 @@ module Ovallsp
           ensure
             @collecting.delete(name)
           end
-          collected << Types::UNKNOWN unless whole || collected.empty? || @members.rereads?
+          collected << Types::UNKNOWN if @members.assigned_elsewhere?(@owner, name, @singleton)
           type = collected.empty? ? nil : settled(collected)
           # Part of an answer is not remembered as the answer.
           # -- until it has come out short often enough that it always will.
@@ -69,7 +65,20 @@ module Ovallsp
         # Only ever nil means assigned by something out of sight.
         def settled(types)
           joined = Types.join(types)
-          joined == Types::NIL || joined.is_a?(Types::Never) ? Types::UNKNOWN : joined
+          return joined unless joined == Types::NIL || joined.is_a?(Types::Never)
+
+          types.any? { |type| type.equal?(Types::PENDING) } ? Types::PENDING : Types::UNKNOWN
+        end
+      end
+
+      # `attr_accessor :world`, and somewhere `settings.world = something`.
+      def assigned_elsewhere?(owner, name, singleton)
+        attribute = name.to_s.delete_prefix("@")
+        return false unless @services.workspace_index&.open_surface?(attribute, kind: :assigned)
+
+        chain(owner, singleton).any? do |holder, on_singleton|
+          @services.method_analyzer&.generates?(Index::SymbolId.new(
+            kind: on_singleton ? :singleton_method : :instance_method, owner: holder, name: "#{attribute}=", discriminator: nil))
         end
       end
 
@@ -87,12 +96,12 @@ module Ovallsp
 
       def each_assignment(owner, name, singleton)
         @local&.member_assignments(owner, name.to_s, singleton) { |types| yield types }
-        mentions(owner, name.to_s, singleton).each do |symbol_id, uri, assigns|
+        @trail.dependencies << [:variable, name.to_s]
+        assigners(owner, name.to_s, singleton).each do |symbol_id, uri|
           next if @local && uri == @local.uri
-          next @trail.dependencies << symbol_id unless assigns
 
           summary = @services.method_analyzer.summarize(symbol_id: symbol_id, trail: @trail)
-          @trail.depend_on(summary)
+          @trail.depend_on(summary, assigned_only: true)
           types = summary.variable_writes[name]
           yield [types] if types
         end
@@ -126,16 +135,16 @@ module Ovallsp
 
       private
 
-      # The methods whose source names it, and whether each could assign
-      # it. The same question is asked for every call that is followed, so
-      # its answer is kept until a file changes.
-      def mentions(owner, name, singleton)
+      # The methods whose source could assign it. The same question is asked
+      # for every call that is followed, so its answer is kept until a file
+      # changes.
+      def assigners(owner, name, singleton)
         return [] unless @services.method_analyzer
 
         @services.method_analyzer.keep_until_edited([owner, name, singleton]) do
           found = []
           declarations(owner, singleton) do |symbol_id, uri, body|
-            found << [symbol_id, uri, self.class.assigns?(body, name)] if body.include?(name)
+            found << [symbol_id, uri] if body.include?(name) && self.class.assigns?(body, name)
           end
           found
         end

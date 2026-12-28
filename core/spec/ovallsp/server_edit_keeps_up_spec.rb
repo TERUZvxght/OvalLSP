@@ -64,18 +64,17 @@ RSpec.describe Ovallsp::Server, "following an edit" do
     end
   end
 
-  # `odd` and `even` ask for each other, so what one of them answers from
-  # inside the other is cut short and is not kept; `leaf` is only ever
-  # reached through such an answer.
+  # `odd` and `even` ask for each other, and `leaf` is only ever reached
+  # through them.
   it "answers again after a method reached only through a recursion changes" do
     rest = "class Pair\n  def odd(n) = n ? even(n) : 1\n  def even(n) = n ? odd(n) : leaf\nend\n"
     open_file("pair.rb", rest)
     open_file("leaf.rb", "class Pair\n  def leaf = 1\nend\n")
-    expect(answer("::Pair", "odd")).to eq("Integer | Unknown")
+    expect(answer("::Pair", "odd")).to eq("Integer")
 
     change("leaf.rb", "class Pair\n  def leaf = :leaf\nend\n")
 
-    expect(answer("::Pair", "odd")).to eq("Integer | Symbol | Unknown")
+    expect(answer("::Pair", "odd")).to eq("Integer | Symbol")
   end
 
   it "asks nothing again but what leaned on the method that changed" do
@@ -87,5 +86,75 @@ RSpec.describe Ovallsp::Server, "following an edit" do
     change("box.rb", "# A line above moves every method.\n#{text.sub('width = 1', 'width = 2.0')}")
 
     expect(%w[width twice name tall].select { |name| kept.(name) }).to eq(%w[name tall])
+  end
+
+  def kept?(owner, name)
+    !store.fetch(Ovallsp::Index::SymbolId.new(kind: :instance_method, owner: owner, name: name, discriminator: nil)).nil?
+  end
+
+  # What most typing does: the method being written still answers what it
+  # did, so what leans on it is not read again.
+  it "keeps what leans on a method that still answers the same" do
+    open_file("box.rb", "class Box\n  def width = 1\n  def twice = width\nend\n")
+    answer("::Box", "twice")
+
+    change("box.rb", "class Box\n  def width = 1 + 2\n  def twice = width\nend\n")
+    answer("::Box", "width")
+
+    expect(kept?("::Box", "twice")).to be(true)
+  end
+
+  # Its name is known from the index as well; its type is not.
+  it "knows the type of a variable that is only assigned where it is still nil" do
+    text = "class Box\n  def rows = @rows ||= [1]\n  def go\n    @\n  end\nend\n"
+    open_file("box.rb", text)
+    document = server.instance_variable_get(:@document_store).fetch(uri: uri_of("box.rb"))
+    scope = server.instance_variable_get(:@local_inferencer).scope_at(document, { line: 3, character: 5 })
+
+    expect(scope.ivars["@rows"].to_s).to eq("Array[Integer]")
+  end
+
+  # What `of` answers says nothing of its argument either way; the body it
+  # is read with for this one call does.
+  it "asks again about a call that answers by its argument" do
+    open_file("box.rb", "class Box\n  def of(x) = @unset\n  def width = of(1)\nend\n")
+    expect(answer("::Box", "width")).to eq("Unknown")
+
+    change("box.rb", "class Box\n  def of(x) = x\n  def width = of(1)\nend\n")
+
+    expect(answer("::Box", "width")).to eq("Integer")
+  end
+
+  # `width` is what `twice` says it is, which is what `width` said: nothing
+  # but the old answer says Integer any more.
+  it "does not keep an answer that only itself still says" do
+    open_file("box.rb", "class Box\n  def width = 1\n  def twice = width\nend\n")
+    expect(answer("::Box", "twice")).to eq("Integer")
+
+    change("box.rb", "class Box\n  def width = twice\n  def twice = width\nend\n")
+
+    expect(answer("::Box", "twice")).to eq("Unknown")
+  end
+
+  it "answers every method of a circle the same, whichever is asked about first" do
+    text = "class Ring\n  def a(n) = n ? b(n) : 1\n  def b(n) = n ? c(n) : :two\n  def c(n) = n ? a(n) : 3.0\nend\n"
+    answers = %w[a b c].permutation.map do |order|
+      store.clear
+      open_file("ring.rb", text)
+      order.to_h { |name| [name, answer("::Ring", name)] }.sort
+    end
+
+    expect(answers.uniq).to eq([[%w[a b c].map { |name| [name, "Float | Integer | Symbol"] }].flatten(1)])
+  end
+
+  # The line being typed does not parse, and what follows it is still the
+  # rest of the class.
+  it "still knows the rest of a class while a line of it is half written" do
+    open_file("box.rb", "class Box\n  def go\n    \n  end\n  def width = 1\nend\nclass Lid\n  def width = :wide\nend\n")
+    server.send(:dispatch, jsonrpc: "2.0", method: "textDocument/didChange",
+                           params: { textDocument: { uri: uri_of("box.rb"), version: 5 },
+                                     contentChanges: [{ range: { start: { line: 2, character: 4 }, end: { line: 2, character: 4 } }, text: "if width." }] })
+
+    expect([answer("::Box", "width"), answer("::Lid", "width")]).to eq(%w[Integer Symbol])
   end
 end

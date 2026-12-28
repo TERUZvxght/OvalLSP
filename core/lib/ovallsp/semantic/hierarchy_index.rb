@@ -202,6 +202,8 @@ module Ovallsp
         # concern marker, not an ancestor edge. Its own bucket because
         # it is neither: the module does not extend anything.
         @concern_markers_by_owner = Hash.new { |h, k| h[k] = [] }
+        # `Source = AST::Source`, by the name on the left.
+        @same_as_by_owner = Hash.new { |h, k| h[k] = [] }
         @aliases_by_owner = Hash.new { |h, k| h[k] = [] }
         # Chains that are only true of one generation; see `#ancestors`.
         @ancestors_memo = {}
@@ -388,8 +390,32 @@ module Ovallsp
         @ancestors_memo.clear
         @companions.clear
         @mixers = nil
+        @mixed_into_same = nil
       end
       private :forget_answers
+
+      # What is mixed into a class, by its own name and by any other name a
+      # constant gives it.
+      def mixed_into(by_owner, canonical)
+        by_owner.fetch(canonical, []) + (same_names[canonical] || []).flat_map { |name| by_owner.fetch(name, []) }
+      end
+      private :mixed_into
+
+      # Only the names something is mixed into: there are few, where there
+      # are a great many constants.
+      def same_names
+        @mixed_into_same ||= begin
+          named = @same_as_by_owner.select do |name, facts|
+            facts.any? && [@prepends_by_owner, @includes_by_owner, @extends_by_owner].any? { |by_owner| by_owner.fetch(name, []).any? }
+          end
+          named.each_with_object({}) do |(name, facts), all|
+            fact = facts.last
+            target = canonical_name(@workspace_index.nested_type_name(fact.target, nesting: fact.nesting) || fact.target)
+            (all[target] ||= []) << name unless target == name
+          end
+        end
+      end
+      private :same_names
 
       # What includes, prepends or extends a module, by the last part of
       # the name it is written with.
@@ -569,12 +595,13 @@ module Ovallsp
         when :include then @includes_by_owner[fact.owner] << fact
         when :extend then @extends_by_owner[fact.owner] << fact
         when :concern_class_methods then @concern_markers_by_owner[fact.owner] << fact
+        when :same_as then @same_as_by_owner[fact.owner] << fact
         end
       end
 
       def remove_fact_locked(fact)
         buckets = { superclass: @superclasses_by_owner, prepend: @prepends_by_owner, include: @includes_by_owner,
-                    extend: @extends_by_owner, concern_class_methods: @concern_markers_by_owner }
+                    extend: @extends_by_owner, concern_class_methods: @concern_markers_by_owner, same_as: @same_as_by_owner }
         forget_one(buckets.fetch(fact.relation)[fact.owner], fact)
       end
 
@@ -595,11 +622,11 @@ module Ovallsp
 
       def instance_ancestors_locked(canonical, visited, origin_for_self)
         entries = []
-        @prepends_by_owner.fetch(canonical, []).reverse_each { |fact| entries.concat(ancestor_entries_for(fact, visited)) }
+        mixed_into(@prepends_by_owner, canonical).reverse_each { |fact| entries.concat(ancestor_entries_for(fact, visited)) }
 
         entries << AncestorEntry.identified(name: canonical, kind: kind_of(canonical), origin: origin_for_self, location: nil)
 
-        @includes_by_owner.fetch(canonical, []).reverse_each { |fact| entries.concat(ancestor_entries_for(fact, visited)) }
+        mixed_into(@includes_by_owner, canonical).reverse_each { |fact| entries.concat(ancestor_entries_for(fact, visited)) }
 
         superclass_fact = superclass_of(canonical)
         if superclass_fact && unresolvable_superclass?(superclass_fact.target)
@@ -797,7 +824,7 @@ module Ovallsp
       def singleton_ancestors_locked(canonical, visited, origin_for_self)
         entries = [AncestorEntry.identified(name: canonical, kind: kind_of(canonical), origin: origin_for_self, location: nil)]
 
-        @extends_by_owner.fetch(canonical, []).reverse_each do |fact|
+        mixed_into(@extends_by_owner, canonical).reverse_each do |fact|
           # What the module includes comes with it, as instance methods too.
           entries.concat(ancestor_entries_for(fact, visited).map { |entry| entry.with(origin: :extend) })
         end

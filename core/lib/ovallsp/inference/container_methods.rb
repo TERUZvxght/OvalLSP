@@ -20,7 +20,7 @@ module Ovallsp
       LOOKUPS = %i[[] fetch dig at].freeze
       # Enumerators RBS declares as producing `Array[untyped]`, because the
       # block that decides comes later: `list.map.with_index { ... }`.
-      INDEXED = %i[with_index each_with_index with_object].freeze
+      INDEXED = %i[with_index each_with_index].freeze
       NUMERIC = %w[Integer Float Rational Complex BigDecimal].freeze
       REDUCERS = %i[inject reduce].freeze
 
@@ -83,7 +83,8 @@ module Ovallsp
         elements = receiver.elements
         type = case elements
                when Array then key.is_a?(Integer) ? elements[key] : nil
-               when Hash then elements[key]
+               # What a literal does not show was put there since.
+               when Hash then elements.fetch(key) { elements.empty? ? nil : Types::UNKNOWN }
                end
         type == Types::NIL ? Types::UNKNOWN : type
       end
@@ -121,8 +122,11 @@ module Ovallsp
         return nil unless produced.is_a?(Types::Generic) && produced.name == "Array" &&
                           produced.type_arg.is_a?(Types::Unknown)
 
-        second = call.name == :with_object ? call.positionals.first || Types::UNKNOWN : Types.core("Integer")
-        Types.array_of(call.block.call([receiver.type_args.first, second]))
+        element = receiver.type_args.first
+        answer = call.block.call([element, Types.core("Integer")])
+        # A list of who knows what looks the same whether `map` or `each`
+        # is behind this, and `each` answers the list it was given.
+        Types.array_of(element.is_a?(Types::Unknown) ? Types.join([answer, Types::UNKNOWN]) : answer)
       end
 
       def on_enumerable(receiver, call)
@@ -133,7 +137,7 @@ module Ovallsp
         when :to_h then call.bare? && !call.block ? pairs_to_hash(element) : nil
         when :sum then sum(element, call)
         when *REDUCERS then reduce_by_name(element, call)
-        when :each_with_object then with_memo(element, call)
+        when :each_with_object, :with_object then with_memo(element, call)
         end
       end
 

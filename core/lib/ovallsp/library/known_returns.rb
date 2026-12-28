@@ -12,6 +12,9 @@ module Ovallsp
     # Rails guides document, written as an RBS type.
     module KnownReturns
       TABLE = {
+        # A row is an Array or a CSV::Row, by `headers:`.
+        "CSV" => { singleton: { parse_line: "untyped", parse: "untyped" } },
+        "Gem" => { singleton: { loaded_specs: "::Hash[::String, ::Gem::Specification]" } },
         "Rails" => {
           singleton: {
             root: "::Pathname", public_path: "::Pathname", env: "::ActiveSupport::EnvironmentInquirer",

@@ -121,6 +121,9 @@
 "core/lib/ovallsp/server.rb#dispatch": surfaces
 "core/lib/ovallsp/server.rb#dispatch[2]": "surfaces: `#handle_dispatch_error` sends the client a JSON-RPC error and logs it"
 "core/lib/ovallsp/server.rb#reindex": surfaces
+"core/lib/ovallsp/server.rb#analysed_undisturbed?": "contained: nothing is published, and the buffer is put back to be analysed again"
+"core/lib/ovallsp/server.rb#get_ready": "contained: it is begun again when nobody is asking, and nothing is told of it"
+"core/lib/ovallsp/server.rb#get_ready[2]": surfaces
 "core/lib/ovallsp/server.rb#publish_diagnostics": surfaces
 "core/lib/ovallsp/server.rb#publish_diagnostics[2]": surfaces
 "core/lib/ovallsp/server.rb#workspace_findings_for": surfaces
@@ -206,8 +209,11 @@
 "core/lib/ovallsp/library/worker.rb#(toplevel)": surfaces
 "core/lib/ovallsp/local_inferencer.rb#evaluate_action": "contained: the assignments seen so far, which is fewer types and never a different one"
 "core/lib/ovallsp/semantic/method_analyzer.rb#infer_call": "contained: nil falls back to the method's own summary, which is wider"
-"core/lib/ovallsp/semantic/method_analyzer.rb#cached": "contained: Unknown, with a status that says it was cut short"
-"core/lib/ovallsp/semantic/method_analyzer.rb#cached_library_method": "contained: Unknown, for a method too long to follow"
+"core/lib/ovallsp/semantic/method_analyzer.rb#look_again": surfaces
+"core/lib/ovallsp/semantic/method_summary_store.rb#catch_up": surfaces
+"core/lib/ovallsp/semantic/query_service.rb#get_ready": surfaces
+"core/lib/ovallsp/semantic/method_analyzer.rb#read": "contained: Unknown, with a status that says it was cut short"
+"core/lib/ovallsp/semantic/method_analyzer.rb#read_library": "contained: Unknown, for a method too long to follow"
 "core/lib/ovallsp/server.rb#start_library_index": surfaces
 "core/lib/ovallsp/signatures/environment.rb#global_type": "contained: nil reads as 'no signature says', and the caller answers Unknown"
 "core/lib/ovallsp/signatures/environment.rb#declaration_location": "contained: nil reads as 'nowhere to go to', which asserts nothing"

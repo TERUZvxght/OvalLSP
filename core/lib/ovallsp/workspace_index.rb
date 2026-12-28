@@ -288,6 +288,24 @@ module Ovallsp
       end
     end
 
+    # The full names of every class and module written `simple`, the
+    # workspace's own first.
+    def class_names(simple)
+      @mutex.synchronize do
+        ordered_symbol_ids(simple, matching: ->(sid) { %i[class module].include?(sid.kind) && simple_name(sid) == simple })
+          .map { |sid| Index::SymbolId.bare_name(sid.name) }.uniq
+      end
+    end
+
+    # Where instance methods of this name are written, whoever has them.
+    def instance_methods_named(name)
+      @mutex.synchronize do
+        ordered_symbol_ids(name, matching: ->(sid) { sid.kind == :instance_method && sid.name.to_s == name }).flat_map do |sid|
+          @by_symbol.fetch(sid, []).map { |(uri, declaration)| { uri: uri, range: declaration.location } }
+        end.uniq
+      end
+    end
+
     # **Every owner that declares a method of this name**, of this kind.
     #
     # `#method_symbol_ids` answers the other way round -- one owner, all

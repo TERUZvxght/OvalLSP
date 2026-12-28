@@ -62,7 +62,14 @@ module Ovallsp
       def scopes_from(nesting)
         names = Array(nesting).map { |name| Index::SymbolId.bare_name(name.to_s) }
         enclosing = names.flat_map { |name| [name, *outer_of(name)] }
-        enclosing + (names.first ? ancestors(names.first) : []) + [nil]
+        enclosing + (names.first ? ancestors(names.first) + extended_with(names.first) : []) + [nil]
+      end
+
+      # In `class << self` a constant may be one of what the class extends,
+      # or has had put in front of it there.
+      def extended_with(name)
+        @hierarchy.ancestors("::#{name}", singleton: true).select { |entry| entry.identified? && entry.origin == :extend }
+                  .map { |entry| Index::SymbolId.bare_name(entry.name) }
       end
 
       # `class A::B` looks in `A::B` and not in `A`, but reporting on that

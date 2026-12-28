@@ -95,7 +95,7 @@ module Ovallsp
         # caller passes it, and this one could not: `scope_at` had no
         # parameter for it, so `@` in a view offered nothing while
         # hovering the same name answered its type.
-        scope = @query_service.scope_at(document, position, initial_env: initial_env)
+        scope = @query_service.likely_scope_at(document, position, initial_env: initial_env)
         candidates = locals(scope, prefix) + ivars(scope, inherited, prefix) + self_methods(scope, prefix)
         candidates += keywords(prefix) if prefix.length >= MIN_PREFIX_FOR_WORKSPACE
         candidates += constants(prefix, nesting) + kernel_methods(prefix) if prefix.length >= MIN_PREFIX_FOR_WORKSPACE

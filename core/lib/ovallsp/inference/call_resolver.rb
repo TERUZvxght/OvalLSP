@@ -121,8 +121,6 @@ module Ovallsp
                        .sort_by { |member| member.is_a?(Types::Unknown) ? 0 : 1 }
         call = call.dup.tap { |shared| shared.block = SharedBlock.new(call.block) } if call.block && members.length > 1
         results = members.map { |member| resolve(member, call) }
-        return Types::UNKNOWN if results.all?(Types::Unknown)
-
         Types.join(results)
       end
 
@@ -134,7 +132,9 @@ module Ovallsp
         return call.block.call([Types::UNKNOWN]) if call.name == :then && call.block
 
         name = ANY_RECEIVER[call.name] if call.positionals.length <= 1
-        name ? Types.core(name) : Types::UNKNOWN
+        return Types.core(name) if name
+
+        receiver.equal?(Types::PENDING) ? receiver : Types::UNKNOWN
       end
 
       def on_proc(receiver, call)
@@ -324,9 +324,12 @@ module Ovallsp
         block_type = call.block ? call.block.call(summary.yields) : Types::UNKNOWN
         type = as_received(summary.return_type_with(block_type, self_bindings(self_type)), symbol_id.owner, self_type)
         if Types.uncertain?(type)
-          type = analyzer.infer_call(symbol_id: symbol_id, call: call, self_type: self_type, trail: @trail,
-                                     block_type: block_type) || type
+          inferred = analyzer.infer_call(symbol_id: symbol_id, call: call, self_type: self_type, trail: @trail,
+                                         block_type: block_type)
+          type = inferred unless inferred.nil? || (inferred.is_a?(Types::Unknown) && type.is_a?(Types::Unknown))
         end
+        return type if type.equal?(Types::PENDING)
+
         type unless type.is_a?(Types::Unknown) || (type == Types::NIL && placeholder?(symbol_id))
       end
 
@@ -404,6 +407,12 @@ module Ovallsp
       end
 
       def apply_signature(signature, receiver, call)
+        known = Library::KnownReturns.type(signature.symbol_id)
+        if known
+          call.block&.call([])
+          return resolved(known, self_bindings(receiver))
+        end
+
         bindings = receiver_bindings(signature, receiver)
         overloads = select_overloads(signature, call, bindings)
         answer = nil

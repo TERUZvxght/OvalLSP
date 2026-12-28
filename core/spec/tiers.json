@@ -1935,5 +1935,33 @@
       "core"
     ],
     "parallel": true
+  },
+  "spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/server_likely_receiver_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/unfinished_line_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/server_answers_first_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
   }
 }

@@ -785,6 +785,7 @@ module Ovallsp
             apply_module_function_arguments(node)
           end
           record_ancestor_call(node) if ANCESTOR_RELATIONS.key?(node.name)
+          record_object_extended if node.name == :extend && @cref.in_method_body?
           aliased_before = @alias_facts.size
           record_alias_method_call(node) if node.name == :alias_method
           declared_before = @declarations.size
@@ -849,6 +850,7 @@ module Ovallsp
         # Outside the receiverless branch: `singleton_class.send` and
         # `self.class_eval` metaprogram this owner too (see there).
         record_open_surface(node, read_as_a_macro)
+        record_attribute_assigned(node.receiver, node.name) if node.attribute_write?
         # **The candidate is recorded, and the report is what stops**
         # (`024.327`). A recognised DSL that recorded something leaves the
         # surface *closed*, correctly -- and that is exactly what exposed
@@ -1866,6 +1868,7 @@ module Ovallsp
       def visit_call_target_node(node)
         receiver, singleton = written_receiver(node.receiver)
         record_method_name(node.name.to_s, node.message_loc, receiver: receiver, singleton: singleton)
+        record_attribute_assigned(node.receiver, node.name)
         super
       end
 
@@ -1877,12 +1880,24 @@ module Ovallsp
 
       # `Rack::BUILDER = ...`, written from outside.
       def visit_constant_path_write_node(node)
-        owner = raw_constant_name(node.target.parent)
-        if owner
-          record_constant(node, node.target.name.to_s, Index::SymbolId.qualify_owner(owner), node.target.name_loc,
-                          value: node.value)
+        written = raw_constant_name(node.target.parent)
+        if written
+          record_constant(node, node.target.name.to_s, declared_here(written), node.target.name_loc, value: node.value)
         end
-        super
+        # What is written is not read: only what stands before it is.
+        [node.target.parent, node.value].compact.each { |child| child.accept(self) }
+      end
+      alias visit_constant_path_or_write_node visit_constant_path_write_node
+
+      # `SQL::Constants` in `module Sequel` is Sequel's where this file has
+      # opened it as that, and taken as it is written elsewhere: which one
+      # Ruby finds is not to be seen from one file.
+      def declared_here(written)
+        opened = @declarations.map(&:symbol_id).select { |id| %i[class module].include?(id.kind) }
+                              .to_set { |id| Index::SymbolId.qualify_owner(id.name) }
+        enclosing = Index::SymbolId.bare_name(current_owner.to_s).split("::")
+        candidates = enclosing.length.downto(1).map { |length| "::#{[*enclosing.first(length), written].join("::")}" }
+        candidates.find { |name| opened.include?(name) } || Index::SymbolId.qualify_owner(written)
       end
 
       def visit_constant_or_write_node(node)
@@ -1898,7 +1913,32 @@ module Ovallsp
         )
       end
 
+      # `if defined?(Widget)` adds to a Widget that something else makes,
+      # in a way that shows nowhere if this is the only place it is opened.
+      def visit_if_node(node)
+        before = @where_defined
+        node.predicate.accept(self)
+        @where_defined = true if node.predicate.is_a?(Prism::DefinedNode)
+        node.statements&.accept(self)
+        @where_defined = before
+        node.subsequent&.accept(self)
+      ensure
+        @where_defined = before
+      end
+
+      # `Source = AST::Source`: what is later mixed into the one is mixed
+      # into the other.
+      def record_constant_alias(node)
+        target = raw_constant_name(node.value)
+        return unless target && !@cref.in_method_body?
+
+        @ancestor_facts << Index::AncestorFact.new(
+          owner: Index::SymbolId.qualify_owner([current_owner, node.name].compact.join("::")), relation: :same_as, target: target,
+          location: Index::SourceLocation.to_range(node.value.location, @lines), nesting: current_nesting)
+      end
+
       def visit_constant_write_node(node)
+        record_constant_alias(node)
         # `024.82`. `Foo = Class.new(Bar)` creates a class as surely as
         # `class Foo < Bar` does -- Ruby even gives it the name:
         #
@@ -2014,6 +2054,9 @@ module Ovallsp
         )
 
         record_superclass(node, absolute_name) if node.is_a?(Prism::ClassNode)
+        if @where_defined && !(node.is_a?(Prism::ClassNode) && node.superclass)
+          %i[instance singleton].each { |kind| @open_surface_owners << [Index::SymbolId.bare_name(absolute_name), kind] }
+        end
 
         within_namespace(absolute_name, node, module_owner: kind == :module) do
           node.compact_child_nodes.each { |child| child.accept(self) }
@@ -2436,6 +2479,13 @@ module Ovallsp
 
         relation = ANCESTOR_RELATIONS.fetch(node.name)
         record_singleton_instance(node) if relation == :include
+        if @cref.declares_singleton? && !@cref.in_method_body?
+          # `class << self; include Finders; end` is `extend Finders`;
+          # what it extends there is the class of the class.
+          return if relation == :extend
+
+          relation = :extend
+        end
         # `included do extend Finders end` extends whoever includes this.
         relation = :concern_class_methods if relation == :extend && @in_included_block
         node.arguments.arguments.each do |arg|
@@ -2591,6 +2641,22 @@ module Ovallsp
         return nil if @cref.declares_singleton?
 
         :singleton
+      end
+
+      # `settings.world = something`: whoever keeps a `world` that anybody
+      # may assign holds more than its own class puts there.
+      def record_attribute_assigned(receiver, name)
+        return if receiver.nil? || receiver.is_a?(Prism::SelfNode)
+
+        @open_surface_owners << [name.to_s.delete_suffix("="), :assigned]
+      end
+
+      # `extend Several` in a method is about one object of the class.
+      def record_object_extended
+        return if current_owner.nil? || @cref.self_is_module?
+
+        owner = Index::SymbolId.bare_name(current_owner)
+        @open_surface_owners << [owner, :instance] << [owner, :extends_itself]
       end
 
       def record_open_surface(node, read_as_a_macro = false)
@@ -3518,6 +3584,7 @@ module Ovallsp
       def record_attribute_update(node)
         return unless node.message_loc
 
+        record_attribute_assigned(node.receiver, node.write_name)
         receiver, singleton = written_receiver(node.receiver)
         [node.read_name, node.write_name].each do |name|
           record_method_name(name.to_s, node.message_loc, receiver: receiver, singleton: singleton)

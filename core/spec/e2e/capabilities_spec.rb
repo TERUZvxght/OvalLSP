@@ -2609,6 +2609,23 @@ end
         .to include("recent", "popular", "where", "each")
     end
 
+    it "C23: completes a parameter nothing gives a type by its name" do
+      named = @reader.completion_labels(*at("class Till\n  def ring(item, zork)\n    item.|>\n  end\nend\n"))
+      nameless = @reader.completion_labels(*at("class Till\n  def ring(item, zork)\n    zork.|>\n  end\nend\n"))
+
+      expect(named).to include("label", "sell")
+      expect(nameless).to include("frozen?")
+      expect(nameless).not_to include("label")
+    end
+
+    it "D10: lists every method of a name called on something of unknown type" do
+      place = at("class Drawer\n  def label = 1\nend\nclass Till\n  def ring(zork) = zork.lab|>el\nend\n")
+      known = at("class Drawer\n  def label = 1\nend\nclass Till\n  def ring = 1.lab|>el\nend\n", path: "known.rb")
+
+      expect(targets(@reader.definitions(*place))).to include("shop.rb:5", a_string_ending_with(":2"))
+      expect(targets(@reader.definitions(*known))).to be_empty
+    end
+
     it "I3: labels the arguments of new with what initialize calls them, and types both sides of a multiple assignment" do
       uri, = at("class Frame\n  def initialize(width, height) = 1\nend\nFrame.new(1, 2)\na, b = 1, 'x'\n|>")
 

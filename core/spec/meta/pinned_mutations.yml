@@ -820,8 +820,8 @@
 # produced both halves, and the decline is the third decision.
 - why: "024.86, one step on: where two methods assign one ivar types that disagree it is either, and answering with the first is a wrong answer half the time."
   file: core/lib/ovallsp/inference/member_variables.rb
-  from: "          joined = Types.join(types)\n          joined == Types::NIL ||"
-  to: "          joined = types.first\n          joined == Types::NIL ||"
+  from: "          joined = Types.join(types)\n          return joined unless"
+  to: "          joined = types.first\n          return joined unless"
   spec: spec/e2e/capabilities_spec.rb
   example: "H8: types an ivar assigned in another method, and names both where two methods disagree"
 - why: "024.86's seed itself. The descent gives each `def` a fresh environment, which is right for locals and wrong for instance variables -- without this an ivar assigned in another method is invisible for its type and for its name."
@@ -898,8 +898,8 @@
   file: core/lib/ovallsp/inference/member_variables.rb
   from: "(?=\\s*(?:=(?![=~>])|\\|\\|=|"
   to: "(?=\\s*(?:=(?![=~>])|"
-  spec: spec/e2e/capabilities_spec.rb
-  example: "C15: offers the instance side only, including names it cannot type"
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "knows the type of a variable that is only assigned where it is still nil"
 - why: "A sigil inside a string is text. Without the mask, typing an address into a string opened the class's instance variables."
   file: core/lib/ovallsp/server.rb
   from: "      if inside_string_or_comment?(document, document.position_to_char_offset(position))\n"
@@ -1412,8 +1412,8 @@
   example: "reports a bare name only another namespace declares"
 - why: "The reach includes each frame's ancestors: without them `Child::LIMIT` is reported although `Parent` declares it, which Ruby resolves."
   file: core/lib/ovallsp/diagnostics/constant_lookup.rb
-  from: "(names.first ? ancestors(names.first) : [])"
-  to: "[]"
+  from: "ancestors(names.first) + extended_with(names.first)"
+  to: "extended_with(names.first)"
   spec: spec/ovallsp/diagnostics/workspace_constant_spec.rb
   example: "does not report a constant an ancestor declares"
 - why: "An unbuildable chain declines: `no ancestor declares it` answered from a chain with an unidentified link is an assertion made from a question that could not be asked."
@@ -1700,28 +1700,28 @@
   to: ""
   spec: spec/ovallsp/server_rename_together_spec.rb
   example: "finds a keyword parameter in its method and in the calls, and says which calls it left"
-- why: "What an answer that was cut short leaned on -- it is not kept, so nothing else knows that a change to one of those has to be asked about again."
-  file: core/lib/ovallsp/inference/call.rb
-  from: "        @dependencies.merge(summary.dependencies) unless summary.status == :complete\n"
-  to: ""
+- why: "Methods that call each other are read again until none was read with an answer since found to be another."
+  file: core/lib/ovallsp/semantic/circle.rb
+  from: "since(mark).select { |id| !@held[id].fixed && !current?(@held[id].seen) }"
+  to: "[]"
   spec: spec/ovallsp/server_edit_keeps_up_spec.rb
-  example: "answers again after a method reached only through a recursion changes"
+  example: "answers every method of a circle the same, whichever is asked about first"
 - why: "What a method leaned on when read with one call's arguments -- the parameter's type is known only there, and so is the method called on it."
   file: core/lib/ovallsp/semantic/method_analyzer.rb
-  from: "        trail.dependencies.merge(inner.dependencies) if inner\n"
+  from: "        trail.absorb(held.dependencies, held.assigned_only, held.seen, held.lowest) if held\n"
   to: ""
   spec: spec/ovallsp/server_edit_keeps_up_spec.rb
   example: "answers again after a method it calls on what it was given changes"
 - why: "Asking everything again when a method starts to name a variable -- nobody leaned on that method before it did."
   file: core/lib/ovallsp/server.rb
-  from: " if reshaped || members_named(earlier - later) != members_named(later - earlier)"
-  to: " if reshaped"
+  from: " + assigned_differently(gone, come)"
+  to: ""
   spec: spec/ovallsp/server_edit_keeps_up_spec.rb
   example: "answers again after a variable another method starts to assign changes"
 - why: "Leaning on a method that only reads a variable -- it is where an assignment may be written next."
   file: core/lib/ovallsp/inference/member_variables.rb
-  from: "          next @trail.dependencies << symbol_id unless assigns\n"
-  to: "          next unless assigns\n"
+  from: "        @trail.dependencies << [:variable, name.to_s]\n"
+  to: ""
   spec: spec/ovallsp/server_edit_keeps_up_spec.rb
   example: "answers again after a comparison that becomes an assignment changes"
 - why: "A line above a method is not a change to what it answers."
@@ -1766,3 +1766,231 @@
   to: "\n"
   spec: spec/ovallsp/diagnostics/class_new_signature_spec.rb
   example: "leaves what the parent has to the class made from it, and still reads other receivers"
+- why: "Two methods that name each other go on giving the old answer for good, once nothing but they says it."
+  file: core/lib/ovallsp/semantic/method_analyzer.rb
+  from: "return nil unless circular.empty? || rests_on_the_same?(symbol_id, former, circular, summary, declared_before)"
+  to: ""
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "does not keep an answer that only itself still says"
+- why: "`if width.` leaves the class it is in without its end, and every method below without its owner."
+  file: core/lib/ovallsp/unfinished_line.rb
+  from: "ENDINGS = [\"\", \" do\", \"; end\", \" {\"].freeze"
+  to: "ENDINGS = [\"\", \" do\", \" {\"].freeze"
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "still knows the rest of a class while a line of it is half written"
+- why: "A guess is for offering something to choose from; nothing asserted may rest on one."
+  file: core/lib/ovallsp/local_inferencer.rb
+  from: "@services = @services.guessing if guessing"
+  to: "@services = @services.guessing"
+  spec: spec/ovallsp/server_likely_receiver_spec.rb
+  example: "reports nothing on the strength of it"
+- why: "Every method of that name is what a jump shows when nothing says what the receiver is, and only then."
+  file: core/lib/ovallsp/server.rb
+  from: "return [] if receiver_known?(document, position)\n"
+  to: "\n"
+  spec: spec/ovallsp/server_likely_receiver_spec.rb
+  example: "does not, where what it is is known and has none"
+- why: "A name alone does not make something an Order when what is called on it is a String's."
+  file: core/lib/ovallsp/inference/guesses.rb
+  from: "answered >= 2 || answered * 2 >= called.length"
+  to: "true"
+  spec: spec/ovallsp/server_likely_receiver_spec.rb
+  example: "does not take a name for a class that lacks what is called on it"
+- why: "`class << self; include Ranges; end` is `extend Ranges`."
+  file: core/lib/ovallsp/parser_service.rb
+  from: "return if relation == :extend\n\n          relation = :extend\n"
+  to: "\n"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about what `class << self` includes"
+- why: "`Source = AST::Source` is one class under two names, and what is mixed into either is in both."
+  file: core/lib/ovallsp/semantic/hierarchy_index.rb
+  from: "(same_names[canonical] || [])"
+  to: "[]"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about what is mixed into a class by another name"
+- why: "A variable this method made nil may have been filled in by the one it calls next."
+  file: core/lib/ovallsp/inference/evaluator.rb
+  from: "forget_nil_members(env) if receiver.nil? || node.receiver.is_a?(Prism::SelfNode)"
+  to: ""
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about a variable another method fills in"
+- why: "A field a hash literal does not show was put there since, and is not one of those it does."
+  file: core/lib/ovallsp/inference/container_methods.rb
+  from: "elements.fetch(key) { elements.empty? ? nil : Types::UNKNOWN }"
+  to: "elements[key]"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about a field added to a hash after it was written"
+- why: "`with_object` answers the object, whatever its block does."
+  file: core/lib/ovallsp/inference/container_methods.rb
+  from: "INDEXED = %i[with_index each_with_index].freeze"
+  to: "INDEXED = %i[with_index each_with_index with_object].freeze"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about what a list with an object gathers"
+- why: "`if defined?(Wrapped)` opens a class that something this cannot read makes."
+  file: core/lib/ovallsp/parser_service.rb
+  from: "@where_defined = true if node.predicate.is_a?(Prism::DefinedNode)"
+  to: ""
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about a class only opened where it is defined"
+- why: "An alias in the class comes before the method of that name in a module it includes."
+  file: core/lib/ovallsp/diagnostics/call_checker.rb
+  from: "&.overridden == false"
+  to: "&.overridden.nil? && false"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about an alias in front of what is included"
+- why: "A constant that is nowhere is reported as that, not as the module of some other namespace."
+  file: core/lib/ovallsp/diagnostics/call_checker.rb
+  from: "return true if singleton && !@classes.heard_of?(nominal.name)\n"
+  to: "\n"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says only once that a constant is nowhere, whoever else has one of that name"
+- why: "What anybody may assign is not only what its own class assigns."
+  file: core/lib/ovallsp/inference/member_variables.rb
+  from: "collected << Types::UNKNOWN if @members.assigned_elsewhere?(@owner, name, @singleton)"
+  to: ""
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about an attribute something else assigns"
+- why: "And only that attribute: another one that nothing assigns keeps its type."
+  file: core/lib/ovallsp/inference/member_variables.rb
+  from: "return false unless @services.workspace_index&.open_surface?(attribute, kind: :assigned)"
+  to: ""
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "still reports a method an attribute nobody else assigns does not have"
+- why: "`extend Several` in a method puts another method in front for one object."
+  file: core/lib/ovallsp/diagnostics/call_checker.rb
+  from: "return [] if @context.workspace_index.open_surface?(owner, kind: :extends_itself)"
+  to: ""
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about an object that extends itself as it goes"
+- why: "In `class << self` the constants of what is mixed in there are at hand."
+  file: core/lib/ovallsp/diagnostics/constant_lookup.rb
+  from: "ancestors(names.first) + extended_with(names.first)"
+  to: "ancestors(names.first)"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about a constant of what the class of a class has in front of it"
+- why: "An alias names what the method was when it was written, not what replaced it later."
+  file: core/lib/ovallsp/semantic/method_resolver.rb
+  from: ".take_while { |f| !f.equal?(before) }"
+  to: ""
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about a method kept under another name before it was replaced"
+- why: "A method that nests what another answers says more every time, and nobody can read it."
+  file: core/lib/ovallsp/semantic/method_analyzer.rb
+  from: "type = Types.readable(Types.join(types))"
+  to: "type = Types.join(types)"
+  spec: spec/ovallsp/semantic/method_analyzer_spec.rb
+  example: "answers with no more than can be read, however a method nests what another answers"
+- why: "A list of lists of one thing or of another doubles with every level that keeps them apart."
+  file: core/lib/ovallsp/types.rb
+  from: "members = depth < MAX_NESTING ? one_of_each(type.members) : type.members"
+  to: "members = type.members"
+  spec: spec/ovallsp/types_spec.rb
+  example: "makes one list of the lists inside a container"
+- why: "Fifty methods that lean on each other are not worked out again while somebody waits for a completion."
+  file: core/lib/ovallsp/semantic/query_service.rb
+  from: "unless behind?\n          type = "
+  to: "begin\n          type = "
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "completes with what was known before the edit, and works it out afterwards"
+- why: "What was found while resting on how things were is not what they are."
+  file: core/lib/ovallsp/semantic/method_summary_store.rb
+  from: "end.tap { @twin&.let_go }"
+  to: "end"
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "goes on with nothing it found meanwhile"
+- why: "The diagnostics give way to whoever asks something."
+  file: core/lib/ovallsp/inference/call.rb
+  from: "        Interruption.step\n"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "give way to whoever asks something, and are begun again"
+- why: "But not for good."
+  file: core/lib/ovallsp/server.rb
+  from: "if @put_off_since && seconds - @put_off_since >= LONGEST_WAIT"
+  to: "if false"
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "are put off only so long, and then one buffer at a time"
+- why: "One that was put off too long is done, and the next waits its turn."
+  file: core/lib/ovallsp/server.rb
+  from: "      @put_off_since = nil\n"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "are put off only so long, and then one buffer at a time"
+- why: "Looking again at what an edit took out, interrupted, leaves it to be looked at."
+  file: core/lib/ovallsp/semantic/method_analyzer.rb
+  from: "        @summary_store.suspend_again(suspended)\n"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "lose nothing by it"
+- why: "Where an edit leaves nothing standing, what somebody typing is offered still rests on how it was."
+  file: core/lib/ovallsp/semantic/method_summary_store.rb
+  from: "          suspend_locked(:everything, {}, gone)\n"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "does so where the edit leaves nothing standing"
+- why: "But nothing of it is put back."
+  file: core/lib/ovallsp/semantic/method_analyzer.rb
+  from: "return if suspended.changed == :everything"
+  to: "return suspended.summaries.each_value { |summary| @summary_store.replace(summary.widened) } if suspended.changed == :everything"
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "does so where the edit leaves nothing standing"
+- why: "A completion follows no method further than is quick."
+  file: core/lib/ovallsp/inference/call.rb
+  from: "        @followed = followed\n"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "completes without following a method further than is quick"
+- why: "The name that finishes a line for whoever is typing it is not a method anything has."
+  file: core/lib/ovallsp/inference/guesses.rb
+  from: "          return true if node.name.to_s == UnfinishedLine::NAMELESS\n"
+  to: ""
+  spec: spec/ovallsp/server_likely_receiver_spec.rb
+  example: "goes by the name alone while the first call on it is being typed"
+- why: "A method that answers by its argument is asked again by those that pass one, though what it says by itself is the same."
+  file: core/lib/ovallsp/semantic/method_analyzer.rb
+  from: "return [] if was.same_return?(now) && !answers_by_argument?(symbol_id, now)"
+  to: "return [] if was.same_return?(now)"
+  spec: spec/ovallsp/server_edit_keeps_up_spec.rb
+  example: "asks again about a call that answers by its argument"
+- why: "`SQL::Constants::OLD = 1` in Sequel gives it to Sequel's, which this file has opened."
+  file: core/lib/ovallsp/parser_service.rb
+  from: "candidates.find { |name| opened.include?(name) } || Index::SymbolId.qualify_owner(written)"
+  to: "Index::SymbolId.qualify_owner(written)"
+  spec: spec/ovallsp/diagnostics/projects_nobody_had_opened_spec.rb
+  example: "says nothing about a constant given to a module by its path, and read there"
+- why: "What a completion had no time to read is not kept as an answer for the diagnostics."
+  file: core/lib/ovallsp/semantic/method_analyzer.rb
+  from: "return @summary_store.replace_for_now(concluded) if outer.budget.provisional?"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "takes nothing it had to leave unread for an answer"
+- why: "The allowance is the file's: thirty methods that each go a long way are not thirty of them."
+  file: core/lib/ovallsp/inference/file_analysis.rb
+  from: "@allowance = followed_steps ? Budget.brief(followed_steps) : {}"
+  to: "@allowance = {}"
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "allows a file no more than it allows one method of it"
+- why: "What a hurried completion left out is offered once there has been time for it."
+  file: core/lib/ovallsp/semantic/query_service.rb
+  from: "          inferencer.forget_hurried\n"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "allows a file no more than it allows one method of it"
+- why: "What is guessed from is caught up when nobody is asking, and not before."
+  file: core/lib/ovallsp/server.rb
+  from: "      get_ready if pending.empty? && @getting_ready\n"
+  to: ""
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "has what it goes by for guessing caught up when nobody is asking"
+- why: "While it is behind, a method nothing was known of is guessed and not said to be unknown."
+  file: core/lib/ovallsp/semantic/method_summary_store.rb
+  from: "        known if known&.certain?\n"
+  to: "        known\n"
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "still guesses what was not known before the edit either"
+- why: "Reading a method again for each call's arguments is paid for out of the same allowance."
+  file: core/lib/ovallsp/inference/call.rb
+  from: "budget: @budget.brief? ? @budget.followed : @budget,"
+  to: "budget: @budget,"
+  spec: spec/ovallsp/server_answers_first_spec.rb
+  example: "counts what reading a method for each call's arguments takes"

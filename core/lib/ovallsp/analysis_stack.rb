@@ -30,7 +30,7 @@ module Ovallsp
   AnalysisStack = Data.define(
     :workspace_index, :hierarchy_index, :method_resolver, :method_analyzer,
     :method_summary_store, :generated_method_index, :local_inferencer,
-    :observation_store, :signatures, :model_registry
+    :observation_store, :signatures, :model_registry, :guessing_inferencer
   ) do
     # `signatures` is required rather than defaulted: loading an RBS
     # environment is the one expensive step here, the server loads it its
@@ -56,27 +56,37 @@ module Ovallsp
       # (`docs/design/tasks/010-method-summaries-and-call-chains.md`; wired
       # in as part of Task 013 after an independent review found Task 010
       # had shipped as a fully isolated, never-called engine).
-      method_analyzer = Semantic::MethodAnalyzer.new(
-        workspace_index: workspace_index, method_resolver: method_resolver,
-        summary_store: method_summary_store, model_registry: model_registry,
-        generated_method_index: generated_method_index, signatures: signatures,
-        observation_store: observation_store, hierarchy_index: hierarchy_index
-      )
+      analyzer = lambda do |store, **rest|
+        Semantic::MethodAnalyzer.new(
+          workspace_index: workspace_index, method_resolver: method_resolver,
+          summary_store: store, model_registry: model_registry,
+          generated_method_index: generated_method_index, signatures: signatures,
+          observation_store: observation_store, hierarchy_index: hierarchy_index, **rest
+        )
+      end
+      method_analyzer = analyzer.call(method_summary_store)
       # `max_steps` is passed only when a caller names one, so the
       # inferencer's own default stays the single source of it.
-      local_inferencer = LocalInferencer.new(
-        **{ model_registry: model_registry, method_resolver: method_resolver,
-            method_analyzer: method_analyzer, signatures: signatures,
-            observation_store: observation_store, workspace_index: workspace_index,
-            hierarchy_index: hierarchy_index }.merge(max_steps ? { max_steps: max_steps } : {})
-      )
+      inferencer = lambda do |methods, **rest|
+        LocalInferencer.new(
+          **{ model_registry: model_registry, method_resolver: method_resolver,
+              method_analyzer: methods, signatures: signatures,
+              observation_store: observation_store, workspace_index: workspace_index,
+              hierarchy_index: hierarchy_index, **rest }.merge(max_steps ? { max_steps: max_steps } : {})
+        )
+      end
+      local_inferencer = inferencer.call(method_analyzer)
+      # The same again for what may be guessed at, with everything it finds
+      # kept to itself: see Inference::Guesses.
+      guessing_inferencer = inferencer.call(analyzer.call(method_summary_store.twin, guessing: true), guessing: true)
 
       new(workspace_index: workspace_index, hierarchy_index: hierarchy_index,
           method_resolver: method_resolver, method_analyzer: method_analyzer,
           method_summary_store: method_summary_store,
           generated_method_index: generated_method_index,
           local_inferencer: local_inferencer, observation_store: observation_store,
-          signatures: signatures, model_registry: model_registry)
+          signatures: signatures, model_registry: model_registry,
+          guessing_inferencer: guessing_inferencer)
     end
 
     # The context the diagnostics engine reads. Built here for the same

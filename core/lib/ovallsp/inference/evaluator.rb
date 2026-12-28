@@ -32,6 +32,9 @@ module Ovallsp
       SELF_IS_AN_INSTANCE = %i[define_method].freeze
       SELF_IS_THE_RECEIVER = %i[instance_eval instance_exec class_eval class_exec module_eval module_exec].freeze
 
+      # A parameter whose default is nil.
+      NOTHING_KNOWN = Types.normalize_union([Types::NIL, Types::UNKNOWN])
+
       class NullRecorder
         def type(_node, _type) = nil
         def scope(_from, _to, _env, _frame) = nil
@@ -59,6 +62,7 @@ module Ovallsp
       # because that is how Ruby spells an abstract one.
       def eval_method(node, parameter_types: {})
         env = {}
+        @uses = @services.guesses&.uses_in(node)
         bind_parameters(node.parameters, env, parameter_types)
         value = scoped(node.location.start_offset, node.location.end_offset, env) { eval_body(node.body, env) }
         type = Types.join([value, *@frame.returns])
@@ -217,7 +221,14 @@ module Ovallsp
         @frame.record_write(name, type) if member?(name)
         return type if type.is_a?(Types::Never)
 
-        env[name] = type
+        env[name] = guessed(name, type)
+      end
+
+      # What nothing says the type of, where guessing is allowed.
+      def guessed(name, type)
+        return type unless @uses && (type.is_a?(Types::Unknown) || type == NOTHING_KNOWN)
+
+        @services.guesses.type_of(name, @uses, @frame.nesting) || type
       end
 
       def member?(name) = name.start_with?("@")
@@ -229,7 +240,7 @@ module Ovallsp
       end
 
       def read_member(name, env)
-        env.fetch(name) { declared_member(name) || Types::UNKNOWN }
+        env.fetch(name) { guessed(name, declared_member(name) || Types::UNKNOWN) }
       end
 
       # What the rest of the class assigns this variable; nil when nothing
@@ -611,6 +622,7 @@ module Ovallsp
       end
 
       def bind_parameter(node, type, env)
+        type = guessed(node.name, type)
         env[node.name] = type
         @recorder.type(node, type)
       end
@@ -622,8 +634,12 @@ module Ovallsp
       # Evaluates a block's body with `types` yielded to it, in `env`,
       # which the caller has already copied.
       def eval_block_body(node, types, env)
+        before = @uses
+        @uses ||= @services.guesses&.uses_in(node)
         bind_block_parameters(node, types, env)
         scoped(node.location.start_offset, node.location.end_offset, env) { eval_body(node.body, env) }
+      ensure
+        @uses = before
       end
 
       def bind_block_parameters(node, types, env)
@@ -724,12 +740,21 @@ module Ovallsp
         breaks = @breaks.delete(call.block) if call.block
         type = Types.join([type, *breaks]) if breaks&.any?
         grow_receiver(node, receiver, call, env)
+        forget_nil_members(env) if receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
         node.attribute_write? ? call.positionals.last || type : type
       end
+
+      # `@buffer = nil; read; @buffer << line`: another method of the same
+      # object may have filled it in. What it holds then is whatever the
+      # class assigns it.
+      def forget_nil_members(env) = env.delete_if { |name, type| type == Types::NIL && member?(name) }
 
       def call_type(node, receiver, call, env)
         return callable(node, call, env) if receiver.nil? && %i[lambda proc].include?(node.name) && call.block
         return endless(call) if receiver.nil? && node.name == :loop && call.block
+        # Nobody writes `p` alone for the nil `Kernel#p` answers: it is a
+        # name some block's `self` gives a meaning.
+        return Types::UNKNOWN if receiver.nil? && node.name == :p && node.arguments.nil?
 
         target = receiver || implicit_receiver
         @recorder.call(node, target, call)
@@ -738,7 +763,8 @@ module Ovallsp
           return maybe_nil?(target) ? Types.join([answer, Types::NIL]) : answer
         end
 
-        @calls.resolve(target, call)
+        answer = @calls.resolve(target, call)
+        call.bare? && !call.block ? guessed(node.name, answer) : answer
       end
 
       def implicit_receiver
@@ -882,6 +908,7 @@ module Ovallsp
         type = @containers.grown(receiver, call)
         return unless type
 
+        type = Types.bounded(type)
         env[name] = type
         @frame.record_write(name, type) if member?(name)
       end

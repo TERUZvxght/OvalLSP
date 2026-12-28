@@ -18,10 +18,13 @@ the disproved approaches are kept below it under **Details**.
 - Models are known from `db/schema.rb` and the class bodies alone, so columns and associations complete and carry types before the application has booted, or when it never does.
 - Templates are read with what draws them: a partial's locals have the types its `render` calls give them, and a misspelt call on an instance variable is reported.
 - Completion lists every member, with a model's scopes and class methods on its queries, and instance variables from superclasses and concerns.
+- Where nothing says what a parameter or a variable is, completion, signature help and go to definition go by its name and by what is called on it: `order.` offers what an `Order` has. Failing that, a jump lists every method of that name. No report, rename or reference rests on such a guess.
 - Signature help names parameters as they are declared, follows the argument you are in, and works for calls without parentheses and for `new`.
 - Rename changes everything one name is written as: `attr_accessor` with its methods and instance variable, a method with its overrides, a keyword parameter with what its callers pass, `before_action :name`, `map(&:name)` and `alias`, a controller's instance variable in its templates, and an autoloaded class with its file. Where it will not, the editor says why; before, some of these were left behind and the program broke.
 - Find All References lists those places too, the uses of constants that hold values, and the declaration. It reads only the files that write the name: in Active Record's 400 files the first answer took 22 seconds and now takes about one.
 - Typing is answered sooner in large files: an edit inside one method keeps what is known of the others, and only what leaned on it is asked again. In a file of 6,000 lines a completion after an edit took 230 ms and takes about 60; the diagnostics of `net/http.rb` (2,600 lines) took 770 ms and take about 330.
+- Completion no longer waits for the diagnostics of the file, nor for hundreds of methods that call each other to be worked out again after each keystroke.
+- A line you are still typing (`if width.`) no longer costs the rest of its class: what follows keeps its class and its types.
 - An instance variable read by a method in another file has the type it is assigned; before, `def width = @width` answered that the type was partly unknown, and calls on it were not checked.
 - Quick fixes: replace a misspelt name with the closest one, define a missing method on a class or on `self`, and `Add require` for the whole standard library in any project that is not Rails.
 - Signatures that gems ship in `sig/`, or that `rbs collection` installed, are used.

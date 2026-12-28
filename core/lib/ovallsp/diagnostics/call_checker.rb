@@ -32,6 +32,8 @@ module Ovallsp
         respond_to? method send __send__ public_send instance_variable_get instance_variable_set
       ].freeze
       # Nil answers these, or is asked them on purpose.
+      # What JRuby gives Ruby's own classes, called only where it runs.
+      ON_JRUBY = %w[to_java java_class from_java_bytes to_java_bytes].freeze
       SETTERS_AND_INDEX = %w[[] []=].freeze
       # Any object may answer these to a coercion the signature does not
       # name: `1 + money`, `list == relation`.
@@ -40,7 +42,9 @@ module Ovallsp
       TAKES_MORE_THAN_DECLARED = [
         %w[Time local], %w[Time mktime], %w[Time gm], %w[Time utc], %w[Thread each_caller_location],
         %w[DateTime new_offset], %w[Socket accept_loop], %w[Socket tcp], %w[Socket tcp_server_sockets],
-        %w[Pathname initialize], %w[File join], %w[Gem bin_path],
+        %w[DateTime civil], %w[DateTime new], %w[DateTime initialize], %w[DateTime jd], %w[Date jd], %w[Date civil],
+        %w[Pathname initialize], %w[Pathname expand_path], %w[Pathname write], %w[Pathname binwrite], %w[Gem::Requirement create],
+        %w[Gem::Requirement new], %w[Gem::Requirement initialize], %w[File join], %w[Gem bin_path],
         %w[RBS::Unnamed::ENVClass replace], %w[RBS::Unnamed::ENVClass update], %w[RBS::Unnamed::ENVClass merge!]
       ].freeze
       ARITHMETIC = %w[+ - * / % ** & | ^ < > <= >= <=> divmod fdiv].freeze
@@ -77,6 +81,8 @@ module Ovallsp
         name = node.name.to_s
         range = range_of(node)
         return [] if @macros.include?(range) || site.rescued || @tested_names.include?(name) || ALWAYS_THERE.include?(name)
+        return [] if ON_JRUBY.include?(name)
+
         on_self = node.receiver.nil? || node.receiver.is_a?(Prism::SelfNode)
         return [] if !on_self && @asked_names.include?(name)
         return [] if on_self && (!self_known?(site, name) || @guarded.call(name, range[:start][:line]))
@@ -146,12 +152,13 @@ module Ovallsp
         nominal, singleton = described(type)
         return :unknown unless nominal
         return any_of(%w[TrueClass FalseClass], name) if bare(nominal.name) == "Boolean"
-        return :unknown if untrustworthy?(nominal)
+        return :unknown if untrustworthy?(nominal, singleton)
 
         chain = @context.method_resolver.lookup_owners(nominal, singleton: singleton)
         source = source_method(nominal, name, singleton)
         found = nearest(chain, source, name)
-        return :unknown if found && behind_something_unknown?(nominal, singleton, found.owner)
+        return :unknown if found && (behind_something_unknown?(nominal, singleton, found.owner) ||
+                                     renamed_nearer?(nominal, name, singleton, found))
         return constructor(nominal, found) if singleton && name == "new"
         # An object that is a class nobody named: its `new` is anybody's.
         return :unknown if name == "new" && %w[Class Module].include?(bare(nominal.name))
@@ -181,6 +188,14 @@ module Ovallsp
         nearer.any? { |entry| !entry.identified? || !@context.method_resolver.accounted_for?(entry, @context.signatures) }
       end
 
+      # `alias_method` in a class gives it another method than the one of
+      # that name it includes.
+      def renamed_nearer?(nominal, name, singleton, found)
+        return false unless found.declaration&.symbol_id&.name == name
+
+        @context.method_resolver.alias_target(nominal, name, singleton: singleton)&.overridden == false
+      end
+
       def any_of(classes, name)
         classes.map { |klass| look_up(Types.core(klass), name) }.max_by { |found| found.is_a?(Method) ? 1 : 0 }
       end
@@ -196,8 +211,10 @@ module Ovallsp
 
       # A name the workspace gives to two classes, or that the engine
       # matched to one nobody wrote.
-      def untrustworthy?(nominal)
+      def untrustworthy?(nominal, singleton)
         return false if nominal.rooted
+        # Written `RSpec` where only a `Shop::RSpec` is declared.
+        return true if singleton && !@classes.heard_of?(nominal.name)
 
         index = @context.workspace_index
         index.guessed_type_name?(nominal.name) || Index::TypeNameResolution.substitution?(
@@ -462,6 +479,10 @@ module Ovallsp
       end
 
       def against_declaration(site, declaration)
+        # One of its objects may have been given another method in front.
+        owner = declaration.symbol_id.owner
+        return [] if @context.workspace_index.open_surface?(owner, kind: :extends_itself)
+
         call = site.call
         parameters = declaration.parameters
         return [] if parameters.nil? || call.splat || forwards?(parameters)

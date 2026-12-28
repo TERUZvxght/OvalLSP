@@ -35,6 +35,9 @@ says nothing.
 - **A wrong argument type, unless both sides are stated.** The expected type
   has to come from an RBS or RBI signature with one overload, and both types
   have to be plain classes. Argument counts are checked more widely.
+- **A misspelled call on an attribute that other code assigns.** Once anything
+  writes `settings.world = ...`, `settings.world` may hold more than its own
+  class puts there.
 - **A nil that might reach a call**, unless you turn it on: set
   `possible-nil` in `ovallsp.diagnostics.severities`. It is off because
   ordinary Ruby leaves most of these unchecked on purpose.
@@ -44,12 +47,19 @@ says nothing.
 - **Files past the first 2,000**, when they are not open. The log says when
   this happens.
 
-## Two answers that may surprise you
+## Three answers that may surprise you
 
 **Completion on a value that may be two things offers the methods of both.**
 After `x = cond ? "s" : 1`, `x.` lists what `String` and `Integer` share first,
 and then what only one of them has. The undefined-method check reports only what
 neither has.
+
+**What nothing gives a type is guessed, for offering only.** Inside
+`def ship(order)`, `order.` offers what `Order` has, because of its name; with
+no such class, it is the class that has every method called on `order` there, or
+the methods any object has. A guess can be wrong, so hover does not show it, and
+no report, rename or reference rests on it. Go to definition then lists every
+method of the name, for you to choose from.
 
 **A `private` inside a block is applied only where the block is known to run in
 the class body.** `[1].each { private }` is; `helper { private }` is not, and the
@@ -82,8 +92,15 @@ Rails application, which has loaded most of them already.
 Every edit reads the whole file again. In a file of a few hundred lines this is
 not noticeable. In one of 5,000 lines, the first completion takes around half a
 second and later ones a tenth to a quarter, and its diagnostics follow an edit by
-a quarter to half a second. An analysis that has started is not interrupted by
-the next request. <!-- documents: 024.45 -->
+a quarter to half a second. The diagnostics of an open file give way to the next
+request and are begun again; after ten seconds of that they are finished first. No
+other work that has started is interrupted. <!-- documents: 024.45 -->
+
+After an edit, completion rests on what the other methods answered before it
+until the diagnostics have worked them out again, so for a moment — a second or
+two where hundreds of methods call each other — it can offer what the edit has
+just made untrue. Completion also stops following calls after a fraction of a
+second, and then offers less than hover would show.
 
 Symbol search over the workspace waits for an index update that is under way,
 and a query of one letter looks at every symbol. <!-- documents: 024.137 -->

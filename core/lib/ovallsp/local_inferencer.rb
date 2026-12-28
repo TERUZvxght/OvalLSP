@@ -25,13 +25,14 @@ module Ovallsp
 
     def initialize(max_steps: MAX_STEPS, model_registry: Models::ModelRegistry.new, generic_rules: nil,
                    method_resolver: nil, method_analyzer: nil, signatures: nil, observation_store: nil,
-                   workspace_index: nil, hierarchy_index: nil)
+                   workspace_index: nil, hierarchy_index: nil, guessing: false)
       @max_steps = max_steps
       @services = Inference::Services.new(
         model_registry: model_registry, generic_rules: generic_rules || self.class.default_generic_rules,
         method_resolver: method_resolver, method_analyzer: method_analyzer, signatures: signatures,
         observation_store: observation_store, workspace_index: workspace_index, hierarchy_index: hierarchy_index
       )
+      @services = @services.guessing if guessing
       @analyses = {}
       @mutex = Mutex.new
     end
@@ -59,8 +60,8 @@ module Ovallsp
     # `initial_env` is the variables a document is given rather than
     # assigns: an ERB template's instance variables come from the action
     # that renders it.
-    def scope_at(document, position, initial_env: {}, max_steps: nil)
-      analysis = analysis_of(document, initial_env, max_steps)
+    def scope_at(document, position, initial_env: {}, max_steps: nil, followed_steps: nil)
+      analysis = analysis_of(document, initial_env, max_steps, followed_steps)
       found = analysis.scope_at(document.position_to_byte_offset(position))
       return Scope.new(locals: {}, self_type: nil) unless found
 
@@ -72,8 +73,8 @@ module Ovallsp
     end
 
     # The type of the innermost expression at `position`.
-    def infer_at(document, position, initial_env: {}, max_steps: nil)
-      analysis_of(document, initial_env, max_steps).type_at(document.position_to_byte_offset(position))
+    def infer_at(document, position, initial_env: {}, max_steps: nil, followed_steps: nil)
+      analysis_of(document, initial_env, max_steps, followed_steps).type_at(document.position_to_byte_offset(position))
     rescue StandardError
       Types::UNKNOWN
     end
@@ -104,18 +105,26 @@ module Ovallsp
 
     # The recorded evaluation of `document`, for a reader that wants more
     # than one answer from it.
-    def analysis_of(document, initial_env = {}, max_steps = nil)
+    # `followed_steps` is how far to follow what it calls, for one that is
+    # wanted soon rather than whole.
+    def analysis_of(document, initial_env = {}, max_steps = nil, followed_steps = nil)
       steps = max_steps || @max_steps
-      key = [document.uri, document.text, initial_env, steps, @services.generation]
+      key = [document.uri, document.text, initial_env, steps, followed_steps, @services.generation]
       @mutex.synchronize do
         found = @analyses.delete(key) || Inference::FileAnalysis.new(
-          uri: document.uri, root: Prism.parse(document.text).value, services: @services,
-          initial_env: initial_env, max_steps: steps
+          uri: document.uri, root: Prism.parse(UnfinishedLine.finish(document).text).value, services: @services,
+          initial_env: initial_env, max_steps: steps, followed_steps: followed_steps
         )
         @analyses.shift while @analyses.size >= MAX_ANALYSES
         @analyses[key] = found
       end
     end
+
+    # Lets go of those that were wanted soon.
+    def forget_hurried = @mutex.synchronize { @analyses.reject! { |key, _| key[4] } }
+
+    # Lets go of every evaluation, one that was left half way among them.
+    def forget = @mutex.synchronize { @analyses.clear }
 
     # The instance variables `method_node` leaves assigned, starting from
     # `initial_env`: how a view learns what its action gave it.

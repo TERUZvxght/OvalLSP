@@ -268,19 +268,25 @@ RSpec.describe Ovallsp::Semantic::MethodAnalyzer do
     expect(summary.status).to eq(:recursive_widened)
   end
 
-  # "timeout returns Unknown/partial instead of crash"
-  it "widens instead of crashing or hanging when the call-chain budget is exceeded" do
+  # Where it may not go on, it starts again from there.
+  it "follows a chain of calls longer than it may go down at once" do
     source = +"class Chain0\n  def go\n    1\n  end\nend\n"
     9.times { |i| source << "class Chain#{i + 1}\n  def go\n    Chain#{i}.new.go\n  end\nend\n" }
     index_source(source)
 
-    summary = nil
-    expect do
-      summary = analyzer.summarize(symbol_id: method_symbol("::Chain9", "go"), budget: 3)
-    end.not_to raise_error
+    summary = analyzer.summarize(symbol_id: method_symbol("::Chain9", "go"), budget: 3)
 
-    expect(summary.status).to eq(:timeout)
-    expect(summary.confidence).to eq(:low)
+    expect([summary.return_type.to_s, summary.status]).to eq(["Integer", :complete])
+  end
+
+  it "stops, and says so, when there is more to read than one question may cost" do
+    calls = Array.new(200) { |i| "Chain#{i}.new.go" }.join("\n    ")
+    index_source("#{Array.new(200) { |i| "class Chain#{i}\n  def go = [1, 2, 3]\nend\n" }.join}class Caller\n  def go\n    #{calls}\n  end\nend\n")
+    stub_const("Ovallsp::Inference::Budget::FOLLOWED_STEPS", 300)
+
+    summary = analyzer.summarize(symbol_id: method_symbol("::Caller", "go"))
+
+    expect([summary.return_type.to_s, summary.status, summary.confidence]).to eq(["Unknown", :timeout, :low])
   end
 
   # "summary依存先変更時に呼び出し元summaryが更新される" / "dependency invalidation"
@@ -457,5 +463,28 @@ RSpec.describe Ovallsp::Semantic::MethodAnalyzer do
 
       expect(summary.return_type).to eq(Ovallsp::Types::UNKNOWN)
     end
+  end
+
+  # Active Record's schema cache: what goes through everything it holds,
+  # and what hands that on inside something else.
+  it "answers with no more than can be read, however a method nests what another answers" do
+    index_source(<<~'RUBY')
+      class Cache
+        def tidy(value)
+          case value
+          when Hash then value.to_h { |key, held| [tidy(key), tidy(held)] }
+          when Array then value.map { |held| tidy(held) }
+          when String, Symbol, Integer then value
+          else value.to_s
+          end
+        end
+
+        def wide = [{ tidy(1) => [tidy(2)] }, [{ tidy([1]) => tidy({ 1 => 2 }) }], { [tidy(:a)] => { tidy(3) => [tidy([])] } }]
+      end
+    RUBY
+
+    answered = %w[tidy wide].map { |name| analyzer.summarize(symbol_id: method_symbol("::Cache", name)).return_type }
+
+    expect(answered.map { |type| Ovallsp::Types.weight(type, 100_000) }).to all(be <= Ovallsp::Types::MAX_WEIGHT)
   end
 end
