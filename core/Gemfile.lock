@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    ovallsp (0.5.0)
+    ovallsp (0.5.1)
       prism (>= 1.2)
       rbs (>= 3.8)
 

@@ -6,6 +6,18 @@ All notable changes to the OvalLSP VS Code extension are documented here.
 Each release leads with what changed; the reasoning, the measurements and
 the disproved approaches are kept below it under **Details**.
 
+## 0.5.1 — reports a misspelt method of a String beside prism
+
+- Fixed: a misspelt method on a `String` (`"abc".upcsae`) was not reported in a project whose bundle has `prism`. `minitest` 6 brings it, so this was true of many Rails applications.
+- What a class is given by `include`, `prepend` or `extend` with `Module.new { def ... end }` is completed, shown on hover and checked.
+- Fixed: a method that begins `return enum_for(...) unless block_given?` could have its elements taken for `String`s when `select` or the like was chained to it, and a call on them reported.
+
+### Details
+
+- `prism` adds to `String` through a module without a name. What the module holds was not read, so `String` counted as a class that might answer to anything. It is read where the block holds nothing but `def`s; where it holds anything else, the class still goes unchecked.
+- 26 installed gems, about 2,000 files, before and after: three new reports, all of them mistakes in those gems, and none lost.
+- Beside `prism`, hover and go to definition on `String#unpack1` show the method `prism` puts in its place.
+
 ## 0.5.0 — reads your gems and templates, and answers while you type
 
 - Types come from one engine that reads each file once: flow-sensitive locals, narrowing (`if`, `case`/`in`, guards, `&.`), instance variables across methods, blocks, generics, structs, and methods without signatures inferred from their bodies and callers.

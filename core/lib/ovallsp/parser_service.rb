@@ -3424,6 +3424,7 @@ module Ovallsp
       # shape:
       #
       #   $ ruby -e '
+      #   gem "prism", "< 2.2"
       #   require "prism"
       #   ["/(?<n>x)/o =~ s", "/(?<n>\\d)/ =~ s"].each { |src|
       #     Prism.parse(src).value.breadth_first_search { |node|
@@ -3435,6 +3436,8 @@ module Ovallsp
       #   # => "n"
       #   # => "/(?<n>\\d)/"
       #   # ruby 3.4.10
+      #
+      # Prism 2.2 answers "n" to both; the server runs on 1.2 and later.
       #
       # A rename edit replaces whatever range it is handed, so recording
       # the second would swap the pattern for the new name. Section 0
