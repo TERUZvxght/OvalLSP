@@ -6,7 +6,7 @@ All notable changes to the OvalLSP VS Code extension are documented here.
 Each release leads with what changed; the reasoning, the measurements and
 the disproved approaches are kept below it under **Details**.
 
-## 0.5.0 — unreleased
+## 0.5.0 — reads your gems and templates, and answers while you type
 
 - Types come from one engine that reads each file once: flow-sensitive locals, narrowing (`if`, `case`/`in`, guards, `&.`), instance variables across methods, blocks, generics, structs, and methods without signatures inferred from their bodies and callers.
 - Installed gems are read from their sources, in the background and once per version, so their classes and methods complete, hover, jump and are checked — with or without a lockfile.
@@ -42,7 +42,7 @@ the disproved approaches are kept below it under **Details**.
 - `enum` now declares the bang methods, the scopes and the listing method beside the predicates, with `prefix` and `suffix` applied.
 - A gem whose source cannot be read makes the checks decline for the classes it extends, not for every class.
 
-## 0.4.1 — unreleased
+## 0.4.1 — less repeated work after an edit
 
 - Reuse parsed trees and receiver types across diagnostic checks. In a fixed warmed analysis fixture, whole-source Prism parses fell from four to two with identical findings.
 - Retain type-resolution and ancestor memos on body edits whose relevant inputs are unchanged, while preserving generation updates and invalidation for changed inputs.
@@ -54,7 +54,7 @@ the disproved approaches are kept below it under **Details**.
 
 These are partial performance and isolation improvements, not new capabilities. The review relayed a typing-run hover median of 54ms with 10/10 responses; that is a hover observation, not an edit-to-diagnostics p95, a before/after speedup, or a guarantee during background analysis. The measurement scope, independently reproduced parse counts, and remaining work are recorded in [task 065](../docs/design/tasks/065-0.4.1-what-this-release-is-for.md). The 300ms re-analysis target remains unverified. Cooperative cancellation and its starvation bound were not implemented; long foreground analyses still occupy dispatch, and hover can still wait behind a background pass. The six issues remain open for their residual work.
 
-## 0.4.0 — unreleased
+## 0.4.0 — severity settings, auto-require, and the parameter you are on
 
 - Highlight the active signature parameter, matching keyword arguments by name and keeping excess or ambiguous arguments unhighlighted.
 - Add `ovallsp.diagnostics.severities`: downgrade an enabled check or suppress it with `none`; keep safe defaults and refresh open and closed files when settings change.
@@ -65,7 +65,7 @@ These are partial performance and isolation improvements, not new capabilities. 
 
 This release adds no public diagnostics-mode or unresolved-constant opt-in. Diagnostic overrides cannot enable an inactive check or raise its severity. Auto-require uses a finite mapping, checks syntax and name conflicts, and emits a versioned edit without executing workspace Ruby or discovering gems. The current client discards CodeAction document versions during conversion; stale-edit protection is not claimed. See the capability and known-limitation documents for the supported scope. Findings moved to 1.0.0 are not fixes in this release.
 
-## 0.3.5 — unreleased
+## 0.3.5 — development tooling, and completion that looks each member up once
 
 - Add isolated test preparation and explicit Core test tiers, with lightweight Unit loading and verified parallel reports; preflight executes each example once.
 
@@ -73,7 +73,7 @@ This release adds no public diagnostics-mode or unresolved-constant opt-in. Diag
 
 ### Details
 
-Development tooling changes; release verification is still in progress.
+Development tooling changes, and one in the engine: completion reads a member's parameters where it reads its name.
 
 ## 0.3.4 — twenty-three defects, most of them found by review rather than by use
 

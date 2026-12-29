@@ -22,7 +22,7 @@ planned, are in
 - **Auto-`require` insertion.** A quick fix for constants of the standard library, without a diagnostic; the whole of it, in any project that is not Rails, since 0.5.0.
 - **Signature help highlights the matching parameter.** Keywords match by name regardless of order; excess, unknown and ambiguous arguments have no highlighted range. See the [capability table](EXTENSION_CAPABILITIES.md) for S4, G20 and Q4.
 
-## 0.4.1 — Performance, concurrency and test isolation (unreleased)
+## 0.4.1 — Performance, concurrency and test isolation
 
 This patch records partial repairs to existing guarantees, not new capability promises.
 
@@ -32,7 +32,7 @@ This patch records partial repairs to existing guarantees, not new capability pr
 
 Residual work on 024.38, 024.39, 024.45, 024.62, 024.71 and 024.137 remains open toward 1.0.0.
 
-## 0.5.0 — Everyday use (unreleased)
+## 0.5.0 — Everyday use
 
 - **Reads your gems.** Installed gems are read from their sources, so they complete, hover, jump and are checked, with or without a lockfile.
 - **Does not wait for the application.** A model's columns, associations and scopes come from `db/schema.rb` and the class bodies.

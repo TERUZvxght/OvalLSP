@@ -79,6 +79,24 @@ RSpec.describe "the shape of a changelog entry" do
     expect(complain(plain, plain)).to include(a_string_matching(/Details/))
   end
 
+  # 0.3.5, 0.4.0 and 0.4.1 were each published saying they were not, in
+  # the file the Marketplace shows.
+  it "reports a release that is about to be published as one that is not" do
+    en = english.sub("what changed", "unreleased")
+    ja = japanese.sub("変わったこと", "未リリース")
+
+    expect(Changelog.complaints(en, ja, prepared, releasing: true))
+      .to contain_exactly(a_string_matching(/CHANGELOG\.md.*unreleased/), a_string_matching(/CHANGELOG\.ja\.md.*未リリース/))
+    expect(Changelog.complaints(english, japanese, prepared, releasing: true)).to be_empty
+    expect(complain(en, ja)).to be_empty
+  end
+
+  it "takes a release to be under way where a version or its branch says so" do
+    expect(CheckChangelog.releasing?(prepared, "main")).to be(true)
+    expect(CheckChangelog.releasing?(nil, "release/#{prepared}")).to be(true)
+    expect(CheckChangelog.releasing?(nil, "main")).to be(false)
+  end
+
   # The Japanese file puts the reasoning under its own heading, so
   # checking for the English one there would pass on a translation that
   # had quietly stopped translating.

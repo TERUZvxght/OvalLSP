@@ -57,6 +57,8 @@ module CheckChangelog
     given || branch_name.to_s[%r{\Arelease/(\d+\.\d+\.\d+)\z}, 1] || packaged
   end
 
+  def releasing?(given, branch_name) = !given.nil? || branch_name.to_s.start_with?("release/")
+
   def run(argv)
     expected = nil
     parser = OptionParser.new do |o|
@@ -64,9 +66,10 @@ module CheckChangelog
       o.on("--version VERSION", "the release being prepared, if it is not the packaged one") { |v| expected = v }
     end
     parser.parse(argv)
+    releasing = releasing?(expected, branch)
     expected = expected_version(expected, branch, packaged_version)
 
-    complaints = Changelog.complaints(read(Changelog::EN), read(Changelog::JA), expected)
+    complaints = Changelog.complaints(read(Changelog::EN), read(Changelog::JA), expected, releasing: releasing)
     if complaints.empty?
       puts "check-changelog: #{Changelog::EN} and #{Changelog::JA} lead with #{expected}, " \
            "bullets first and the reasoning below, the same number in each."
