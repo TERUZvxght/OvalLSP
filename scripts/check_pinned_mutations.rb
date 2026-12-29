@@ -29,13 +29,14 @@ require_relative "utf8"
 # mutating the tree, for the reason `docs/MEASURING.md` gives for the sweeps.
 
 require "fileutils"
+require "json"
 require "shellwords"
 require "tmpdir"
 require "yaml"
 
 ROOT = File.expand_path("..", __dir__)
 CORE = File.join(ROOT, "core")
-MANIFEST = File.join(CORE, "spec", "meta", "pinned_mutations.yml")
+MANIFEST = ARGV.include?("--manifest") ? ARGV.fetch(ARGV.index("--manifest") + 1) : File.join(CORE, "spec", "meta", "pinned_mutations.yml")
 
 # The roots a mutation may name, in one place.
 #
@@ -78,6 +79,26 @@ fail_with("#{MANIFEST} is empty") if entries.nil? || entries.empty?
 
 failures = []
 
+# What each spec file calls its examples, from one dry run of all of them.
+# A run for each entry gave the same answer, and with 307 entries it took
+# two minutes.
+def descriptions(specs)
+  Dir.mktmpdir do |dir|
+    out = File.join(dir, "census.json")
+    said = IO.popen(["bundle", "exec", "rspec", "--dry-run", "--format", "json", "--out", out, *specs],
+                    chdir: CORE, err: %i[child out], &:read)
+    census = JSON.parse(File.read(out, encoding: "UTF-8")) if File.size?(out)
+    unless census && census.dig("summary", "errors_outside_of_examples_count").zero?
+      fail_with("the specs the manifest names could not be loaded:\n#{said}")
+    end
+
+    found = census.fetch("examples").group_by { |example| example.fetch("file_path").delete_prefix("./") }
+    specs.to_h { |spec| [spec, found.fetch(spec, []).map { |example| example.fetch("full_description") }] }
+  end
+end
+
+described = verify_only ? descriptions(entries.map { |entry| entry["spec"] }.uniq) : {}
+
 entries.each_with_index do |entry, i|
   label = entry["why"].to_s.strip.split("\n").first.to_s[0, 70]
   %w[why file from spec example].each do |key|
@@ -107,11 +128,11 @@ entries.each_with_index do |entry, i|
   end
 
   if verify_only
-    dry = IO.popen(["bundle", "exec", "rspec", "--dry-run", "-e", entry["example"].to_s.strip, entry["spec"]],
-                   chdir: CORE, err: %i[child out], &:read)
-    selected = dry[/(\d+) examples?/, 1].to_i
+    # As `rspec -e` selects: the name is any part of the full description.
+    named = entry["example"].to_s.strip
+    selected = described.fetch(entry["spec"]).count { |description| description.include?(named) }
     if selected != 1
-      failures << "#{label}\n    `#{entry["example"].to_s.strip}` selects #{selected} examples in " \
+      failures << "#{label}\n    `#{named}` selects #{selected} examples in " \
                   "#{entry["spec"]}; it must select exactly one."
     end
     next

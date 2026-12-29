@@ -61,7 +61,7 @@ CHECKS = [
   Check.new(
     name: "full suite",
     why: "every example once, with an independent census and aggregate counts check",
-    dir: ROOT, command: %w[ruby scripts/test_runner.rb run --tier full --workers 2]
+    dir: ROOT, command: %w[ruby scripts/test_runner.rb run --tier full]
   ),
   Check.new(
     name: "full suite report verified",
@@ -173,14 +173,26 @@ CHECKS = [
 
   def run_check(check)
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    out, status = Open3.capture2e(*check.command, chdir: check.dir)
+    out = +""
+    status = Open3.popen2e(*check.command, chdir: check.dir) do |stdin, output, waiter|
+      stdin.close
+      output.each_line do |line|
+        out << line
+        # The suite takes minutes; the rest are over before one would look.
+        next unless (done = line.b.match(/\Atest-runner: (\d+) of (\d+)$/))
+
+        print "#{done[1]}/#{done[2]} "
+        $stdout.flush
+      end
+      waiter.value
+    end
     # Explicit encoding, never the invoking shell's ambient locale. Under a
     # locale-less shell `capture2e` hands back US-ASCII, and the first
     # `String#[]` against output containing a Japanese failure message
     # raises `invalid byte sequence` -- so the gate that exists to catch a
     # failure would crash on one. `scripts/generate_sbom.rb` carries the
     # same fix for the same reason, found the same way (Task 023.8).
-    out = out.dup.force_encoding(Encoding::UTF_8)
+    out.force_encoding(Encoding::UTF_8)
     out = out.scrub("?") unless out.valid_encoding?
     elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).round(1)
 

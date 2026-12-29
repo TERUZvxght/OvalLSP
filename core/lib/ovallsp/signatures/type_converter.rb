@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "rbs"
+require_relative "../index/symbol_id"
 require_relative "../types"
 
 module Ovallsp

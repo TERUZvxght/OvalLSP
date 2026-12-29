@@ -562,6 +562,24 @@ RSpec.describe "scripts/release.rb" do
       expect { Release.delegate(script, why: "it failed.") }.to raise_error(Release::Refused, /tail-line/)
     end
 
+    # `gate` runs preflight, which takes minutes, and said nothing until it
+    # was over. The command here does not go on until its first line has
+    # been shown.
+    it "shows what a long command says while it says it, and does not repeat it when it fails" do
+      seen = File.join(root, "seen")
+      script = File.join(root, "slow.sh")
+      File.write(script, "#!/bin/sh\nprintf 'first... '\n" \
+                         "i=0; while [ ! -e #{seen} ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n" \
+                         "[ -e #{seen} ] && echo shown || echo late\nexit 1\n")
+      File.chmod(0o755, script)
+      shown = StringIO.new
+      allow($stdout).to receive(:write) { |text| File.write(seen, "") if (shown << text).string.include?("first") }
+
+      expect { Release.delegate(script, live: true, why: "it failed.") }
+        .to raise_error(Release::Refused) { |refusal| expect(refusal.message).not_to include("first") }
+      expect(shown.string).to eq("first... shown\n")
+    end
+
     # **The control.** A relay that printed everything always would
     # satisfy both examples above; this one says the command that
     # succeeds raises nothing at all.

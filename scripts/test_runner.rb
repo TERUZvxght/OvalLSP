@@ -4,6 +4,7 @@
 require_relative "utf8"
 require "json"
 require "digest"
+require "etc"
 require "securerandom"
 require "tmpdir"
 require "fileutils"
@@ -18,6 +19,12 @@ module TestRunner
   ROOT = File.expand_path("..", __dir__)
   TIERS = %w[unit integration e2e meta].freeze
   class Error < StandardError; end
+
+  # Each worker is a program of its own with a Rails application or a
+  # server beside it, so more than this is memory rather than speed.
+  MOST_WORKERS = 8
+
+  def self.default_workers = Etc.nprocessors.clamp(1, MOST_WORKERS)
 
   class Runner
     def initialize(root: ROOT, progress: nil)
@@ -79,12 +86,12 @@ module TestRunner
       Digest::SHA256.hexdigest(inputs.join("\0"))
     end
 
-    def shards(rows, workers, timings: {})
-      raise Error, "workers must be positive" unless workers.is_a?(Integer) && workers.positive?
+    def shards(rows, wanted, timings: {})
+      raise Error, "workers must be positive" unless wanted.is_a?(Integer) && wanted.positive?
       parallel, serial = rows.partition { |row| row.fetch("parallel") }
       # Keep Unit's helper independent even when full is requested.
       groups = parallel.group_by { |row| row.fetch("tier") == "unit" }.values.flat_map do |group|
-        buckets = Array.new([workers, group.length].min) { [] }
+        buckets = Array.new([wanted, group.length].min) { [] }
         costs = Hash.new(1.0).merge(timings)
         unless costs.values.all? { |cost| cost.is_a?(Numeric) && cost.finite? && cost >= 0 }
           raise Error, "invalid file timings"
@@ -123,13 +130,12 @@ module TestRunner
       # formatter is retained; no raw subprocess transcript is ever written.
       pid = Process.spawn(env, *child_command(files, seed, dry_run: dry_run), "--out", output,
                           chdir: @core, out: File::NULL, err: File::NULL)
-      { "pid" => pid, "files" => files, "output" => output }
+      { "pid" => pid, "files" => files, "output" => output, "waiter" => Process.detach(pid) }
     end
 
     def finish_child(child)
-      _pid, status = Process.wait2(child.fetch("pid"))
+      status = child.fetch("waiter").value
       data = JSON.parse(File.read(child.fetch("output"), encoding: "UTF-8"))
-      @progress&.call("worker finished: #{child.fetch('files').length} files, exit #{status.exitstatus || 'signal'}")
       data.merge("files" => child.fetch("files"), "exit_status" => status.exitstatus,
                  "signal" => status.termsig)
     rescue Errno::ENOENT, JSON::ParserError
@@ -155,11 +161,44 @@ module TestRunner
       end
     end
 
+    # How many groups there are for each worker. One each would leave them
+    # waiting for the slowest whenever the recorded durations are missing or
+    # wrong; a group costs the second it takes to load the program.
+    GROUPS_FOR_EACH = 4
+
+    # Runs the groups, `workers` at a time, and those that must be alone
+    # after the others, one at a time.
+    def children(groups, workers)
+      finished = Queue.new
+      running = []
+      results = []
+      @progress&.call("0 of #{groups.length}")
+      groups.each_with_index.to_a.partition { |group, _| group.fetch("parallel") }.zip([workers, 1]) do |waiting, limit|
+        until waiting.empty? && running.empty?
+          while running.length < limit && (group, index = waiting.shift)
+            running << (child = yield(group.fetch("files"), index))
+            Thread.new(child) { |started| started.fetch("waiter").join && finished << started }
+          end
+          results << finish_child(running.delete(finished.pop))
+          @progress&.call("#{results.length} of #{groups.length}")
+        end
+      end
+      results
+    ensure
+      running.each do |child|
+        Process.kill("TERM", child.fetch("pid"))
+      rescue Errno::ESRCH
+        # Finished on its own.
+      ensure
+        child.fetch("waiter").join
+      end
+    end
+
     def run(tier:, workers: 1, seed: 3501)
       rows = selected(tier)
       weights_path = File.join(@core, "tmp/tests/timings.json")
       weights = File.file?(weights_path) ? JSON.parse(File.read(weights_path)) : {}
-      groups = shards(rows, workers, timings: weights)
+      groups = shards(rows, workers * GROUPS_FOR_EACH, timings: weights)
       run_id = SecureRandom.uuid
       marker = File.join(@core, "tmp/tests/current-#{tier}.json")
       FileUtils.mkdir_p(File.dirname(marker))
@@ -167,34 +206,8 @@ module TestRunner
       tree = tree_digest
       runtime = runtime_digest
       expected = census(tier, seed)
-      results = []
-      Dir.mktmpdir("ovallsp-test-run") do |dir|
-        active = []
-        begin
-          groups.each_with_index do |group, index|
-            if !group.fetch("parallel") || active.length >= workers
-              active.each { |child| results << finish_child(child) }
-              active.clear
-            end
-            child = start_child(group.fetch("files"), seed, run_id, dir, index)
-            if group.fetch("parallel")
-              active << child
-            else
-              results << finish_child(child)
-            end
-          end
-          active.each { |child| results << finish_child(child) }
-          active.clear
-        ensure
-          active.each do |child|
-            begin
-              Process.kill("TERM", child.fetch("pid"))
-              Process.wait(child.fetch("pid"))
-            rescue Errno::ESRCH, Errno::ECHILD
-              # Already reaped after an earlier child failed to produce JSON.
-            end
-          end
-        end
+      results = Dir.mktmpdir("ovallsp-test-run") do |dir|
+        children(groups, workers) { |files, index| start_child(files, seed, run_id, dir, index) }
       end
       examples = results.flat_map { |result| result.fetch("examples") }.sort_by { |ex| ex.fetch("id") }
       durations = examples.group_by { |ex| ex.fetch("file_path").delete_prefix("./") }.transform_values do |group|
@@ -251,7 +264,7 @@ module TestRunner
       ids = examples.map { |ex| ex.fetch("id") }
       errors << "missing, duplicate or unexpected examples" unless ids.sort == expected_ids.sort && !ids.empty?
       shard_results = report.fetch("shards")
-      assigned = shards(selected(tier), report.fetch("workers"), timings: report.fetch("timings")).map { |shard| shard.fetch("files") }.sort
+      assigned = shards(selected(tier), report.fetch("workers") * GROUPS_FOR_EACH, timings: report.fetch("timings")).map { |shard| shard.fetch("files") }.sort
       errors << "missing or duplicate shard" unless shard_results.map { |shard| shard.fetch("files") }.sort == assigned
       errors << "aggregate differs from shards" unless shard_results.flat_map { |shard| shard.fetch("examples") }.sort_by { |ex| ex.fetch("id") } == examples.sort_by { |ex| ex.fetch("id") }
       shard_results.each do |shard|
@@ -280,7 +293,7 @@ module TestRunner
 
   def self.main(argv)
     command = argv.shift
-    options = { tier: "full", workers: 1, seed: 3501 }
+    options = { tier: "full", workers: default_workers, seed: 3501 }
     parser = OptionParser.new do |opts|
       opts.on("--tier TIER") { |value| options[:tier] = value }
       opts.on("--workers N", Integer) { |value| options[:workers] = value }

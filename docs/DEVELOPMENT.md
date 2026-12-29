@@ -45,15 +45,16 @@ used as a mutable application.
     ruby scripts/test_runner.rb run --tier unit
     ruby scripts/test_runner.rb run --tier integration
     ruby scripts/test_runner.rb run --tier e2e
-    ruby scripts/test_runner.rb run --tier full --workers 2 --seed 3501
+    ruby scripts/test_runner.rb run --tier full --seed 3501
     ruby scripts/test_runner.rb verify --report core/tmp/tests/full.json
     cd vscode && npm run test:unit
     cd vscode && npm run test:integration
     cd vscode && npm run test:integration:packaged
 
-The runner defaults to one worker until the release's serial/parallel
-performance comparison establishes a default. Prior file durations balance the next run without skipping any examples.
-Each worker is a separate
+The runner starts one worker for each processor, eight at most; `--workers`
+says otherwise. The files are split into four groups for each worker, and a
+worker takes the next group as soon as it is free. Prior file durations
+balance the next run without skipping any examples. Each worker is a separate
 Ruby process with its own cache and Rails application/DB. Files marked
 serial in `core/spec/tiers.json` run after concurrent workers finish.
 Every spec file must have exactly one manifest entry, a resource list and

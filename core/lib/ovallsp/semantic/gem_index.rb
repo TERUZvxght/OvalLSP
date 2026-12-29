@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "../index/symbol_id"
+
 module Ovallsp
   module Semantic
     # What the gems define, as the running application reported it.

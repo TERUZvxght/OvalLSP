@@ -96,9 +96,11 @@ module Release
   # do about it. The pre-push hook already states the rule this follows:
   # a scan that cannot run is not a clean scan, so it refuses rather than
   # passing.
-  def delegate(*command, chdir: ROOT, why:)
+  # `live` shows what the command says as it says it, for one that takes
+  # minutes.
+  def delegate(*command, chdir: ROOT, why:, live: false)
     begin
-      out, status = Open3.capture2e(RepoFiles.clean_env, *command, chdir: chdir)
+      out, status = live ? relayed_live(command, chdir) : Open3.capture2e(RepoFiles.clean_env, *command, chdir: chdir)
     rescue Errno::ENOENT
       raise Refused, "`#{command.first}` is not installed, so this step cannot run #{command.join(' ')}.\n" \
                      "  #{INSTALL.fetch(command.first, "Install #{command.first}")}, then run this again.\n" \
@@ -107,7 +109,23 @@ module Release
     out = out.dup.force_encoding(Encoding::UTF_8).scrub("?")
     return out if status.success?
 
-    raise Refused, "#{why}\n  #{command.join(' ')} said:\n#{relay(out)}"
+    raise Refused, live ? why : "#{why}\n  #{command.join(' ')} said:\n#{relay(out)}"
+  end
+
+  def relayed_live(command, chdir)
+    Open3.popen2e(RepoFiles.clean_env, *command, chdir: chdir) do |stdin, output, waiter|
+      stdin.close
+      out = +""
+      loop do
+        part = output.readpartial(4096)
+        out << part
+        $stdout.write(part)
+        $stdout.flush
+      rescue EOFError
+        break
+      end
+      [out, waiter.value]
+    end
   end
 
   # **The lines that name a failure, and then the tail.**
@@ -429,7 +447,7 @@ module Release
     report_stale_version_mentions(version)
     delegate("gitleaks", "detect", "--config", ".gitleaks.toml",
              why: "gitleaks found something. Nothing is published from a tree it refuses.")
-    delegate("ruby", "scripts/preflight.rb", why: "preflight failed. Its own output says which check.")
+    delegate("ruby", "scripts/preflight.rb", live: true, why: "preflight failed. Its own output says which check.")
 
     remember(version, "gated" => index_tree)
     puts "release: #{version} is gated."
