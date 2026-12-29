@@ -10,7 +10,7 @@ so there is nothing to list here — but they are where a promise already
 made gets kept, and a capability row can appear or turn ✅ in one. See
 [`PUBLISHING.md`](PUBLISHING.md) for what each position means.
 
-Capability items below correspond to README's matrix; the 0.4.1 repair checkpoint adds no capability row. The
+Capability items below correspond to README's matrix; the 0.4.1 and 0.5.1 repairs add no capability row. The
 reasoning behind each, and the Pylance features deliberately *not*
 planned, are in
 [`design/tasks/024-deferred-review-findings.md`](design/tasks/024-deferred-review-findings.md)
@@ -40,6 +40,14 @@ Residual work on 024.38, 024.39, 024.45, 024.62, 024.71 and 024.137 remains open
 - **New things to do.** Folding, selection by syntax, go to implementation, the type hierarchy, an `end` as you type, and more quick fixes.
 
 What remains visible to a user is in [KNOWN_LIMITATIONS](KNOWN_LIMITATIONS.md).
+
+## 0.5.1 — Mistakes on a String
+
+This patch keeps a promise 0.5.0 made, and announces nothing new.
+
+- A misspelt method on a `String` is reported in projects whose bundle has `prism`, which `minitest` 6 brings.
+- Methods added with `Module.new { def ... end }` are completed, shown on hover and checked.
+- What a method that returns `enum_for` without a block yields is no longer taken for a `String`.
 
 ## 1.0.0 — Guarantees, not features
 
