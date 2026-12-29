@@ -367,6 +367,7 @@ RSpec.describe "Ovallsp::ParserService and the scope frame a local variable bind
     # escape, and a rename edit is applied to whatever range it is given:
     #
     #   $ ruby -e '
+    #   gem "prism", "< 2.2"
     #   require "prism"
     #   ["/(?<n>x)/o =~ s", "/(?<n>\\d)/ =~ s"].each { |src|
     #     Prism.parse(src).value.breadth_first_search { |node|
