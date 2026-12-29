@@ -1737,6 +1737,14 @@ end
       expect(reported_beside_a_mistake(file, source)).not_to match(/has no method named/i)
     end
 
+    # The bundle has prism, through minitest, and prism adds methods to
+    # String from modules with no name.
+    it "G21: reports a misspelt method of a String in a Rails application" do
+      misspelt = "\nclass Misspelt\n  def go = \"\".#{planted}\nend\n"
+
+      expect(reported_beside_a_mistake("app/models/misspelt.rb", misspelt)).to eq("String has no method named `#{planted}`")
+    end
+
     it "G5: reports a call with the wrong number of arguments" do
       with_file("app/models/arity_probe.rb", <<~RUBY) do |uri|
         class ArityProbe

@@ -136,7 +136,7 @@
 
 - why: "024.31's owner -- a Struct.new / Class.new block attributing its declarations to the lexically enclosing class, which does not have them."
   file: core/lib/ovallsp/parser_service.rb
-  from: "          if creates_a_class?\n            @cref.in_eval_block(name_being_assigned)\n"
+  from: "          if creates_a_class?\n            @unnamed_modules[@block_owning_call] || @cref.in_eval_block(name_being_assigned)\n"
   to: "          if false\n            nil\n"
   spec: spec/ovallsp/diagnostics/class_creating_block_spec.rb
   example: "puts a Struct.new block's members on the Struct and nothing on the enclosing class"
@@ -2014,3 +2014,33 @@
   to: ""
   spec: spec/ovallsp/code_actions/missing_require_spec.rb
   example: "names none for what a Ruby has without asking"
+- why: "a block that may define what it does not say leaves the class open"
+  file: core/lib/ovallsp/parser_service.rb
+  from: " && methods.all? { |method| method.is_a?(Prism::DefNode) && method.receiver.nil? }"
+  to: ""
+  spec: spec/ovallsp/diagnostics/unnamed_module_spec.rb
+  example: "says nothing of the class where the block holds a macro"
+- why: "Ruby's own method runs before one that is included"
+  file: core/lib/ovallsp/parser_service.rb
+  from: "        return true if relation != :prepend && methods.all? { |method| Interpreter.method?(owner, method.name, singleton: singleton) }\n"
+  to: ""
+  spec: spec/ovallsp/diagnostics/unnamed_module_spec.rb
+  example: "leaves Ruby's method where an included one comes after it"
+- why: "a prepended method runs before Ruby's own"
+  file: core/lib/ovallsp/parser_service.rb
+  from: "return true if relation != :prepend && methods.all?"
+  to: "return true if methods.all?"
+  spec: spec/ovallsp/diagnostics/unnamed_module_spec.rb
+  example: "takes the one put before it"
+- why: "a list of nobody knows what makes a union of lists uncertain"
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "Types.join(admitting_unknown(results))"
+  to: "Types.join(results)"
+  spec: spec/ovallsp/diagnostics/enumerator_or_items_spec.rb
+  example: "is not taken for the strings read to make it: select { |item| item }.map { |item| item.title }"
+- why: "a list written empty does not"
+  file: core/lib/ovallsp/inference/call_resolver.rb
+  from: "type.elements != [] && "
+  to: ""
+  spec: spec/ovallsp/diagnostics/enumerator_or_items_spec.rb
+  example: "is not doubted for a list that is written empty"
