@@ -113,9 +113,11 @@ RSpec.describe "Ovallsp::Server analysis follows the settled state (037 C9)" do
     reader = Ovallsp::IO::FramedReader.new(out_read)
     # `wait_readable` before every read: without the drain there is simply
     # nothing more to read, and a blocking `read_message` would hang the
-    # example rather than fail it. A test that hangs is not a test.
-    until versions.include?(2) || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-      break unless out_read.wait_readable(1)
+    # example rather than fail it. A test that hangs is not a test. A second
+    # of silence is not the answer never coming, on a machine that is busy.
+    until versions.include?(2)
+      left = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      break unless left.positive? && out_read.wait_readable(left)
 
       message = reader.read_message
       versions << message[:params][:version] if message[:method] == "textDocument/publishDiagnostics"
