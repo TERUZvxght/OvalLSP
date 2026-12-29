@@ -259,10 +259,12 @@ module E2E
         .then { |r| Array(r).map { |h| { range: h[:range], kind: h[:kind] } } }
     end
 
+    def rename(uri, line, character, new_name)
+      request("textDocument/rename", { textDocument: { uri: uri }, position: { line: line, character: character }, newName: new_name })
+    end
+
     def rename_edits(uri, line, character, new_name)
-      result = request("textDocument/rename", {
-                         textDocument: { uri: uri }, position: { line: line, character: character }, newName: new_name
-                       })
+      result = rename(uri, line, character, new_name)
       (result && result[:changes]) || {}
     end
 

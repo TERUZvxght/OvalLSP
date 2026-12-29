@@ -15,12 +15,15 @@ RSpec.describe Ovallsp::Signatures::Environment do
   describe "stdlib" do
     before { environment.load(workspace_root: nil) }
 
+    # `Elem` until RBS 4.4, and `E` from there.
+    let(:element) { environment.type_parameters("Array").first }
+
     it "resolves a stdlib Array method's return type instead of leaving it Unknown" do
       sm = environment.method_signatures(sym("::Array", "first"))
 
       expect(sm).not_to be_nil
       expect(sm.overloads.map(&:return_type)).to include(
-        Ovallsp::Types::Generic.new(name: "Array", type_arg: Ovallsp::Types::TypeParameter.new(name: "Elem"))
+        Ovallsp::Types::Generic.new(name: "Array", type_arg: Ovallsp::Types::TypeParameter.new(name: element))
       )
     end
 
@@ -45,11 +48,11 @@ RSpec.describe Ovallsp::Signatures::Environment do
 
       expect(block_overload).not_to be_nil
       element_param = block_overload.block_type.parameters.first
-      bound = Ovallsp::Types.substitute(element_param, { "Elem" => Ovallsp::Types::Nominal.new(name: "User") })
+      bound = Ovallsp::Types.substitute(element_param, { element => Ovallsp::Types::Nominal.new(name: "User") })
       expect(bound).to eq(Ovallsp::Types::Nominal.new(name: "User"))
 
       return_bound = Ovallsp::Types.substitute(
-        block_overload.return_type, { "U" => Ovallsp::Types::Nominal.new(name: "User") }
+        block_overload.return_type, { block_overload.return_type.type_args.first.name => Ovallsp::Types::Nominal.new(name: "User") }
       )
       expect(return_bound).to eq(Ovallsp::Types::Generic.new(name: "Array", type_arg: Ovallsp::Types::Nominal.new(name: "User")))
     end

@@ -25,6 +25,9 @@ module Ovallsp
       METHOD_NOT_FOUND = -32601
       INTERNAL_ERROR = -32603
 
+      # What the application's own files raise as they are loaded.
+      UNLOADABLE = [::StandardError, ::ScriptError].freeze
+
       def initialize(input:, output:, logger:, root: Dir.pwd)
         @reader = Ovallsp::IO::FramedReader.new(input)
         @writer = Ovallsp::IO::FramedWriter.new(output)
@@ -82,7 +85,7 @@ module Ovallsp
         end
 
         nil
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("error handling #{method.inspect}: #{e.class}: #{e.message}")
         respond_error(id, code: INTERNAL_ERROR, message: "internal error") if id
         nil
@@ -175,11 +178,9 @@ module Ovallsp
       # Zeitwerk (Rails >= 6 default) exposes `Rails.autoloaders.main`;
       # `Rails.application.eager_load!` is the version-spanning fallback
       # for the classic autoloader and for any additional autoload paths
-      # Zeitwerk's main loader doesn't own. Never lets a broken model file
-      # (a real syntax/load error somewhere under an autoload path) take
-      # the whole Agent down with it -- discovery/model-fetch just falls
-      # back to whatever was already loaded, same as any other
-      # ActiveRecord failure this Agent degrades around.
+      # Zeitwerk's main loader doesn't own. A file saved half-written must
+      # neither end this process -- a syntax error is not a StandardError
+      # -- nor hide the models after it.
       def eager_load_models!
         return unless rails_defined?
 
@@ -188,8 +189,22 @@ module Ovallsp
         elsif Rails.respond_to?(:application) && Rails.application.respond_to?(:eager_load!)
           Rails.application.eager_load!
         end
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("model eager load failed: #{e.class}: #{e.message}")
+        load_one_by_one
+      end
+
+      # Zeitwerk stops at the first file that does not load.
+      def load_one_by_one
+        loader = Rails.autoloaders.main if Rails.respond_to?(:autoloaders)
+        return unless loader.respond_to?(:cpath_expected_at) && loader.respond_to?(:dirs)
+
+        loader.dirs.flat_map { |dir| Dir.glob(File.join(dir, "**", "*.rb")).sort }.each do |file|
+          name = loader.cpath_expected_at(file)
+          ::Object.const_get(name) if name
+        rescue *UNLOADABLE => e
+          @logger.call("#{file} was not loaded: #{e.class}")
+        end
       end
 
       # docs/design/docs/05-protocol.md's agent/model. Associations never
@@ -534,6 +549,8 @@ module Ovallsp
       #   Core's static reading standing, which is the right answer for a
       #   class the workspace really does own.
       def class_answer(name)
+        return surface_answer(name.delete_prefix(SURFACE)) if name.start_with?(SURFACE)
+
         owner, segment = resolve_owner(name)
         return nil unless owner
         return nil unless safely { owner.const_defined?(segment, false) }
@@ -549,6 +566,53 @@ module Ovallsp
         return nil unless value.is_a?(::Module)
 
         { ancestors: safely { value.ancestors.filter_map { |ancestor| module_name(ancestor) } } }
+      end
+
+      SURFACE = "surface:"
+
+      # Everything a class or module answers here. Core asks for what a
+      # class of the application inherits from or includes, which the
+      # application loads to run at all, and for one of its own only once it
+      # is loaded: a file of the workspace is never loaded to answer.
+      def surface_answer(name)
+        owner, segment = resolve_owner(name)
+        return nil unless owner && !workspace_path?(safely { owner.autoload?(segment, false) })
+
+        value = safely { owner.const_get(segment, false) }
+        return nil unless value.is_a?(::Module)
+
+        {
+          instanceMethods: (value.instance_methods + value.private_instance_methods + route_methods(value)).uniq.map(&:to_s),
+          singletonMethods: (value.methods + value.private_methods).uniq.map(&:to_s),
+          dynamicInstance: dynamic_anywhere?(value), dynamicSingleton: dynamic_anywhere?(value.singleton_class)
+        }
+      rescue ::StandardError, ::LoadError
+        nil
+      end
+
+      # Rails puts off drawing the routes, and answers for a helper it has
+      # not defined yet by drawing them.
+      LAZY_ROUTES = "/rails/engine/lazy_route_set.rb"
+
+      def dynamic_anywhere?(mod)
+        mod.ancestors.any? do |ancestor|
+          next false if [::Object, ::Kernel, ::BasicObject].include?(ancestor) || !answers_dynamically?(ancestor)
+
+          %i[method_missing respond_to_missing?].any? do |name|
+            (ancestor.private_method_defined?(name, false) || ancestor.method_defined?(name, false)) &&
+              !ancestor.instance_method(name).source_location&.first.to_s.end_with?(LAZY_ROUTES)
+          end
+        end
+      end
+
+      # Rails gives these to each controller as it is defined, not to the
+      # class it inherits from.
+      def route_methods(mod)
+        return [] unless routes_available? && mod.is_a?(::Class) && defined?(::AbstractController::Base) && mod <= ::AbstractController::Base
+
+        Rails.application.reload_routes_unless_loaded if Rails.application.respond_to?(:reload_routes_unless_loaded)
+        routes = Rails.application.routes
+        [routes.url_helpers, routes.mounted_helpers].flat_map { |helpers| helpers.instance_methods + helpers.private_instance_methods }
       end
 
       # Zeitwerk registers the application's own classes by absolute path
@@ -860,7 +924,7 @@ module Ovallsp
 
         Rails.application.reload_routes!
         changed << "routes"
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("agent/reload (routes) failed: #{e.class}: #{e.message}")
         errors << { code: "RELOAD_FAILED", message: e.message, recoverable: true }
       end
@@ -878,7 +942,7 @@ module Ovallsp
         Rails.application.reloader.reload! if rails_defined? && Rails.application.respond_to?(:reloader)
         eager_load_models!
         changed << "models"
-      rescue StandardError => e
+      rescue *UNLOADABLE => e
         @logger.call("agent/reload (models) failed: #{e.class}: #{e.message}")
         errors << { code: "RELOAD_FAILED", message: e.message, recoverable: true }
       end

@@ -408,17 +408,13 @@ RSpec.describe "Ovallsp::Diagnostics::Engine and a module's class-level calls" d
     expect(unknown_methods(document)).to be_empty
   end
 
-  # **Rolled back in 0.2.10's third round, and this example records what
-  # it was.** Making the module's own chain count as complete reported
-  # `Rails.application`, `Rails.env` and five more as missing, because
-  # `module Rails` reopened by two generator files was enough to make the
-  # workspace call it "declared". Measured: 41 findings added, 0 removed,
-  # all 41 false, control identical. So a module's class-level typo is
-  # *not* reported, which is `024.106`'s second half, open again.
-  it "does not report a typo on a module, which a class-level typo still is" do
+  # `module Rails` reopened by a generator file is a module some gem also
+  # writes, which is told apart by whether everything a gem could have
+  # written has been read (`library_state`), not by the reopening.
+  it "reports a typo on a module as it does on a class" do
     document = index("PlainMod.nope_x\nPlainClass.nope_y\n", uri: "file:///use.rb")
 
-    expect(unknown_methods(document)).to contain_exactly("nope_y")
+    expect(unknown_methods(document)).to contain_exactly("nope_x", "nope_y")
   end
 
   # The control: the methods that *are* there stay silent, on both.

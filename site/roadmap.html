@@ -841,34 +841,45 @@
           </p>
         </article>
 
-        <article class="tl-item tl-item--future" id="v040">
-          <div class="tl-version"><span class="v">0.4.0</span></div>
+        <article class="tl-item" id="v040">
+          <div class="tl-version"><span class="v">0.4.0</span><span class="mark mark--yes">shipped</span></div>
           <h3>Refinements</h3>
           <ul class="feature-list">
             <li>
-              <span class="tick is-plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+              <span class="tick is-yes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
               <span><strong>Per-check severity settings.</strong> Downgrade or suppress enabled checks, keeping safe defaults; refresh both open and closed files on a setting change.</span>
             </li>
             <li>
-              <span class="tick is-plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+              <span class="tick is-yes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
               <span><strong>Auto-<code>require</code> insertion.</strong> JSON, URI and Pathname in limited plain Ruby cases, without requiring diagnostics. Decline in Rails and unverified environments; obtain a fresh action after editing.</span>
             </li>
             <li>
-              <span class="tick is-plan"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
+              <span class="tick is-yes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></span>
               <span><strong>Signature help highlights the matching parameter.</strong> Keywords match by name; excess, unknown or ambiguous arguments have no highlighted range.</span>
             </li>
           </ul>
         </article>
 
-        <article class="tl-item tl-item--future" id="v041">
-          <div class="tl-version"><span class="v">0.4.1</span><span class="mark">unreleased</span></div>
+        <article class="tl-item" id="v041">
+          <div class="tl-version"><span class="v">0.4.1</span><span class="mark mark--yes">shipped</span></div>
           <h3>Performance, concurrency and test isolation</h3>
           <ul class="feature-list">
             <li><span>Reuse syntax trees and receiver types across diagnostic checks; retain index memos for body edits with unchanged inputs.</span></li>
             <li><span>Remove the outer-lock wait for workspace/symbol. Inner-lock contention and search cost remain.</span></li>
             <li><span>Isolate minimal Rails fixtures per example. The real Rails integration file can run in parallel; CI retains one worker.</span></li>
           </ul>
-          <p class="tl-note">Unreleased partial improvements. The 300ms re-analysis target, fully isolated inference state and cooperative cancellation remain unverified or unimplemented.</p>
+          <p class="tl-note">Partial improvements. The 300ms re-analysis target, fully isolated inference state and cooperative cancellation remain unverified or unimplemented.</p>
+        </article>
+
+        <article class="tl-item" id="v050">
+          <div class="tl-version"><span class="v">0.5.0</span><span class="mark mark--yes">shipped</span></div>
+          <h3>Everyday use</h3>
+          <ul class="feature-list">
+            <li><span><strong>Reads your gems.</strong> Installed gems are read from their sources, so they complete, hover, jump and are checked.</span></li>
+            <li><span><strong>Does not wait for the application.</strong> A model's columns, associations and scopes come from <code>db/schema.rb</code> and the class bodies.</span></li>
+            <li><span><strong>Reads a template with what draws it.</strong> A partial's locals have types, and a misspelt call is reported.</span></li>
+            <li><span><strong>New things to do.</strong> Folding, selection by syntax, go to implementation, the type hierarchy, an <code>end</code> as you type, and three quick fixes.</span></li>
+          </ul>
         </article>
 
         <article class="tl-item tl-item--far" id="v100">

@@ -87,7 +87,6 @@ RSpec.describe "a workspace that reopens a class it did not originate" do
   # that patch core classes", and a proxy that cannot tell activesupport
   # from `def self.foo` is not one to ship. See `024.13`, open at 0.4.0.
   it "says nothing about the original's methods it cannot enumerate" do
-    pending("the only fix found silences real typos; see 024.13")
     expect(findings([["core_ext.rb", REOPENING], ["app.rb", USES]])).to be_empty
   end
 

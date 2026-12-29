@@ -185,11 +185,11 @@ RSpec.describe "Ovallsp::Diagnostics::Engine and a bare class name inside a name
   it "is wired into the server, so the running product asks the same question" do
     server = Ovallsp::Server.new(input: StringIO.new(""), output: StringIO.new,
                                  logger: instance_double(Ovallsp::Logger, info: nil, warn: nil, error: nil))
-    inferencer = server.instance_variable_get(:@local_inferencer)
+    services = server.instance_variable_get(:@local_inferencer).instance_variable_get(:@services)
 
-    expect(inferencer.instance_variable_get(:@hierarchy_index))
+    expect(services.hierarchy_index)
       .to be(server.instance_variable_get(:@hierarchy_index))
-    expect(inferencer.instance_variable_get(:@workspace_index))
+    expect(services.workspace_index)
       .to be(server.instance_variable_get(:@workspace_index))
   end
 

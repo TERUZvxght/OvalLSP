@@ -6,7 +6,7 @@
 RSpec.describe Ovallsp::Semantic::PrefixCompletion do
   let(:scope) { Ovallsp::LocalInferencer::Scope.new(locals: {}, self_type: self_type) }
   let(:query_service) do
-    instance_double(Ovallsp::Semantic::QueryService, scope_at: scope, members_of: [])
+    instance_double(Ovallsp::Semantic::QueryService, likely_scope_at: scope, members_of: [])
   end
   let(:workspace_index) { instance_double(Ovallsp::WorkspaceIndex, prefix_search: []) }
   let(:document) { Ovallsp::TextDocument.new(uri: "file:///a.rb", text: "", version: 1, language_id: "ruby") }

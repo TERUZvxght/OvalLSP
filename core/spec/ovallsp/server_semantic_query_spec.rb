@@ -174,7 +174,7 @@ RSpec.describe "Ovallsp::Server semantic query integration (Task 013)" do
       body = (1..8000).map { |i| "  def m#{i}(a, b)\n    x = a + b\n    x\n  end\n" }.join
       source = "class Big\n  # 日本語のコメント\n#{body}end\n"
       document = Ovallsp::TextDocument.new(uri: "file:///big.rb", text: source, version: 1, language_id: "ruby")
-      server = Ovallsp::Server.allocate
+      server = build_server("")
       position = { line: source.lines.length - 2, character: 4 }
       server.send(:enclosing_call_name_range, document, position)
 
@@ -216,7 +216,16 @@ RSpec.describe "Ovallsp::Server semantic query integration (Task 013)" do
     # does, so an opener the call scan ignored left that pair unbalanced
     # and the popup vanished for the rest of the line.
     it "still finds the call after an argument written with a space before its parenthesis" do
-      expect(signature_labels_for("puts (1), ")).to include("build(name, count)")
+      expect(signature_labels_for("(puts (1)), ")).to include("build(name, count)")
+    end
+
+    # Without the outer pair, what follows the comma is the inner call's:
+    #
+    #   $ ruby -e 'def build(*a)=p(a); def inner(*a)=a; build(inner (1), 2)'
+    #   [[1, 2]]
+    #   # ruby 3.4.10
+    it "answers with a call written without parentheses for what is still its argument" do
+      expect(signature_labels_for("puts (1), ").first).to start_with("puts(")
     end
 
     # An *unmatched* opener -- the cursor inside a literal whose call is

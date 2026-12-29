@@ -15,16 +15,19 @@ Server, packaged as a VS Code extension.
 OvalLSP runs a Ruby-native language server (`ovallsp`) alongside VS Code
 and provides:
 
-- Hover, `textDocument/definition`, `documentSymbol`, `workspace/symbol`,
-  find references, and guarded rename, backed by real declaration
-  extraction (via [Prism](https://github.com/ruby/prism)) and a
-  workspace-wide index — not lexical/regex guessing.
-- Local type inference (`ovallsp/explainType`) with RBS/RBI signature
-  integration.
-- Rails-aware completion, signature help, and definition for
-  `*_path`/`*_url` route helpers, Active Record column/association
-  types, and common Rails DSLs (`enum`, `scope`, `delegate`).
-- Controller → view instance-variable propagation for `.erb` templates.
+- Completion, hover, signature help, go to definition, type definition and
+  implementation, find references, rename, call and type hierarchies, inlay
+  hints, semantic highlighting and folding, from a parse of the code
+  ([Prism](https://github.com/ruby/prism)) and an index of the project and
+  the gems it uses.
+- Types that follow the flow of the code: narrowed by conditions, inferred
+  from method bodies and callers, and read from RBS and RBI signatures,
+  including those gems ship.
+- Reports of misspelt methods, variables and constants, of wrong arguments and
+  of unassigned instance variables, over the whole project, with quick fixes.
+- Rails: columns, associations, scopes and enums from `db/schema.rb` and the
+  models, route helpers, and templates typed from the controllers and `render`
+  calls that draw them.
 - A Runtime Agent that introspects your Rails app's own routes and
   models in the background (only in a **trusted** workspace — see
   [Security model](#security-model)) to make the above more accurate,
@@ -45,8 +48,8 @@ implemented and tested today, not a roadmap.
 | macOS, Intel / Rosetta | Not supported in this Preview |
 | Linux, Windows | Not supported in this Preview |
 | Ruby 3.4.x | **Supported** (tested: 3.4.5, 3.4.7, 3.4.10) |
-| Ruby 4.0.x | Best effort — a non-gating CI job runs the Core suite under 4.0 on every pull request and every push to `main`, and reports how many examples ran; a 4.0-only failure is recorded with a release on it rather than left open |
-| Ruby 3.3.x, 3.5.x | Not verified |
+| Ruby 4.0.x | Best effort — a non-gating CI job runs the Core suite under it |
+| A project on another Ruby, 2.x or 3.x | Best effort — the server runs on an installed Ruby 3.4 and reads the project's own gems |
 | Rails 8.1 | **Supported** (tested against the real integration suite) |
 | Rails ≤ 7.x | Not verified |
 | WSL / Dev Containers / Remote SSH | Not supported in this Preview |
@@ -54,23 +57,21 @@ implemented and tested today, not a roadmap.
 Full detail and rationale: [docs/SUPPORT_MATRIX.md](https://github.com/TERUZvxght/OvalLSP/blob/main/docs/SUPPORT_MATRIX.md)
 and [Known Limitations](https://github.com/TERUZvxght/OvalLSP/blob/main/docs/KNOWN_LIMITATIONS.md).
 
-On a platform this build was not made for, OvalLSP refuses to load its
-bundled native dependencies and says so. On a *Ruby* it was not built
-for, it asks whether that Ruby carries `prism` and `rbs` of its own: if
-it does, OvalLSP runs against those and notes it in the Output channel,
-which is a combination nothing here verifies rather than one that is
-supported; if it does not, you get an error notification whose
-Output-channel detail names `gem install prism rbs` (see
+The server needs a Ruby 3.4, and the project does not. Where the project's
+Ruby is another one, OvalLSP runs on it if it has a recent `prism` and `rbs`,
+and otherwise on a Ruby 3.4 installed by mise, asdf, rbenv, chruby or
+Homebrew. The Output channel says which. With neither, you get an error
+notification (see
 [Version and compatibility errors](#version-and-compatibility-errors)).
 
 ## Requirements
 
 - macOS on Apple Silicon.
-- Ruby 3.4.x, discoverable via one of: an explicit
-  `ovallsp.rubyExecutablePath` setting, [mise](https://mise.jdx.dev/),
+- Ruby 3.4.x installed by [mise](https://mise.jdx.dev/),
   [asdf](https://asdf-vm.com/), [rbenv](https://github.com/rbenv/rbenv),
-  or [Homebrew](https://brew.sh/) (`/opt/homebrew`). See
-  [Ruby resolution](#ruby-resolution) if OvalLSP can't find your Ruby.
+  chruby or [Homebrew](https://brew.sh/), or named by
+  `ovallsp.rubyExecutablePath`. It need not be the project's own Ruby. See
+  [Ruby resolution](#ruby-resolution) if OvalLSP can't find it.
 
 No `bundle install`, no repository checkout, and no manual gem
 installation is required — the extension bundles Core Server's own
@@ -86,15 +87,8 @@ else needed to run — the Core Server itself and its own runtime
 dependencies (Prism, RBS) — ships inside the VSIX; there is no second
 download, no `bundle install`, and no repository checkout involved.
 
-If no Ruby can be found at all, the search falls back to plain `ruby`
-from `PATH`; when even that cannot be identified, you get an error
-notification with the detail in the Output channel — though the session
-still attempts to start rather than refusing up front. If the
-Ruby found simply differs from the one this build's native dependencies
-were compiled for, see the paragraph above: it runs against that Ruby's
-own `prism`/`rbs` when they are there, and tells you in the Output
-channel that it is doing so (see [Ruby resolution](#ruby-resolution) and
-[Version and compatibility errors](#version-and-compatibility-errors)).
+If no Ruby is found that can run the server, you get an error notification
+with the detail in the Output channel.
 
 ## Quick start
 
@@ -127,13 +121,12 @@ channel that it is doing so (see [Ruby resolution](#ruby-resolution) and
 | `ovallsp.rubyExecutablePath` | Explicit Ruby interpreter, skipping auto-detection |
 | `ovallsp.server.path` | Explicit Core Server entrypoint (advanced; see [Custom Core Server paths](#custom-core-server-paths)) |
 | `ovallsp.observation.testCommand` | Command used by runtime type observation (default: `bundle exec rspec`) |
-| `ovallsp.diagnostics.severities` | Per-check demotion or suppression (0.4.0 development; default: `{}`) |
+| `ovallsp.diagnostics.severities` | What each check is reported as (default: `{}`) |
 
-For 0.4.0, `syntax-error` accepts `error`, `warning`, `information`, `hint`, or
-`none`. `unknown-method`, `unknown-route-helper`, `argument-count`,
-`argument-type`, and `unassigned-ivar` accept `warning`, `information`, `hint`,
-or `none`. Remove an entry to restore its default. These settings cannot enable
-unresolved-constant diagnostics or switch diagnostic modes.
+Each check takes `error`, `warning`, `information`, `hint` or `none`, for
+example `{ "unknown-method": "error", "possible-nil": "hint" }`. `possible-nil`,
+a call on something that may be nil, is off until you set it. Remove an entry to
+go back to its default.
 
 ## Rails projects
 
@@ -181,7 +174,9 @@ and what to do about it.
 
 OvalLSP looks for a Ruby interpreter in this order: an explicit
 `ovallsp.rubyExecutablePath` setting, then mise, asdf, rbenv, Homebrew
-(Apple Silicon), then your shell `PATH`. If VS Code was launched from the
+(Apple Silicon), then your shell `PATH`. Where the one it finds cannot run
+the server, it uses an installed Ruby 3.4 instead; one you named explicitly
+is the only one tried. If VS Code was launched from the
 Dock/Spotlight rather than a terminal, its `PATH` may not include your
 usual shell's additions — in that case, set `ovallsp.rubyExecutablePath`
 explicitly, or install Ruby via one of mise/asdf/rbenv/Homebrew (all

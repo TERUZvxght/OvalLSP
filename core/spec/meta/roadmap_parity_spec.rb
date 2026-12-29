@@ -34,7 +34,7 @@ RSpec.describe "roadmap parity" do
   end
 
   it "gives every version README plans for its own section" do
-    expect(roadmap_sections(ROADMAP_EN).keys).to include(*planned_rows.uniq)
+    expect(planned_rows.uniq - roadmap_sections(ROADMAP_EN).keys).to be_empty
   end
 
   it "lists as many items per version as README has rows for it" do

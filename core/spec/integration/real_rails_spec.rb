@@ -334,6 +334,32 @@ end
   # 9. A model added after boot becomes visible after an agent/reload
   # (models), and one removed after boot disappears -- Rails' own
   # reloader unloading/reloading autoloaded app/models constants.
+  # Named to be loaded before every other model: what stops the loading at
+  # the first of them would lose the rest.
+  {
+    "does not parse" => "class AaaBroken\n  def half(\n",
+    "raises while it loads" => "class AaaBroken < ApplicationRecord\n  no_such_macro :x\nend\n",
+    "needs what is not installed" => "require \"ovallsp_no_such_library\"\nclass AaaBroken\nend\n"
+  }.each do |what, source|
+    it "answers for the other models while a file #{what}, and for its own once it is right" do
+      file = File.join(models_dir, "aaa_broken.rb")
+      File.write(file, source)
+      manager = boot_manager
+      found = -> { manager.fetch_all_models.to_a.map { |model| model[:name] } }
+
+      expect(found.call).to include("User", "Post", "Company")
+      expect(logger_messages.join).to include("aaa_broken.rb was not loaded")
+
+      File.write(file, "class AaaBroken < ApplicationRecord\nend\n")
+      manager.reload(sections: %w[models])
+      expect(found.call).to include("User", "AaaBroken")
+      expect(manager.status).to eq(:ready)
+    ensure
+      manager&.stop
+      FileUtils.rm_f(file)
+    end
+  end
+
   it "picks up a new model and drops a removed one after agent/reload (models)" do
     @manager = boot_manager
     tag_file = File.join(models_dir, "tag.rb")

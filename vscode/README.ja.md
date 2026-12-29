@@ -14,15 +14,16 @@ Ruby/Rails向けのセマンティック言語機能を、独立したCore Langu
 OvalLSPはRuby実装の言語サーバー(`ovallsp`)をVS Codeと並行して起動し、
 以下を提供します。
 
-- Hover、`textDocument/definition`、`documentSymbol`、`workspace/symbol`、
-  find references、ガード付きrename — [Prism](https://github.com/ruby/prism)
-  による実際の宣言抽出とワークスペース全体のインデックスに基づく
-  (字句一致や正規表現の推測ではありません)。
-- RBS/RBI signatureと連携したローカル型推論(`ovallsp/explainType`)。
-- Rails向けのcompletion/signature help/definition
-  (`*_path`/`*_url`ルートヘルパー、Active Recordのcolumn/association型、
-  `enum`/`scope`/`delegate`等の一般的なRails DSL)。
-- `.erb`テンプレートへのcontroller→viewのinstance variable伝播。
+- 補完、ホバー、シグネチャヘルプ、定義・型定義・実装へ移動、参照検索、リネーム、
+  呼び出し階層と型階層、インレイヒント、セマンティックハイライト、折りたたみ。
+  コードの構文解析([Prism](https://github.com/ruby/prism))と、プロジェクトおよび
+  使用する gem の索引に基づきます。
+- コードの流れに沿った型。条件による絞り込み、メソッド本体と呼び出し元からの推論、
+  RBS / RBI シグネチャ(gem が同梱するものを含む)に対応します。
+- メソッド・変数・定数の綴り間違い、引数の誤り、未代入のインスタンス変数の報告。
+  プロジェクト全体が対象で、クイックフィックスが付きます。
+- Rails: `db/schema.rb` とモデルから読むカラム・関連・スコープ・enum、ルート
+  ヘルパー、そして描画元のコントローラと `render` から型を付けたテンプレート。
 - バックグラウンドでRailsアプリ自身のroutes/modelを調査するRuntime Agent
   (**信頼されたworkspaceの場合のみ**起動 — [セキュリティモデル](#セキュリティモデル)参照)。
   調査できない場合は静的解析のみで継続します。
@@ -41,8 +42,8 @@ OvalLSPはRuby実装の言語サーバー(`ovallsp`)をVS Codeと並行して起
 | macOS, Intel / Rosetta | このPreviewでは非対応 |
 | Linux, Windows | このPreviewでは非対応 |
 | Ruby 3.4.x | **対応**(3.4.5、3.4.7、3.4.10で動作確認済み) |
-| Ruby 4.0.x | best effort(gateしないCIジョブがすべてのpull requestと`main`へのpushでCoreスイートを4.0で実行し、実行できたexample数を報告する。4.0固有の失敗は、開いたまま残さずリリースを付けて記録する) |
-| Ruby 3.3.x, 3.5.x | 未検証 |
+| Ruby 4.0.x | best effort(gateしないCIジョブがCoreスイートを実行) |
+| それ以外の Ruby(2.x、3.x)のプロジェクト | best effort(インストール済みの Ruby 3.4 でサーバーを動かし、プロジェクト側の gem を読む) |
 | Rails 8.1 | **対応**(実際の統合テストで確認済み) |
 | Rails 7.x以下 | 未検証 |
 | WSL / Dev Container / Remote SSH | このPreviewでは非対応 |
@@ -51,22 +52,19 @@ OvalLSPはRuby実装の言語サーバー(`ovallsp`)をVS Codeと並行して起
 と[既知の制限事項](https://github.com/TERUZvxght/OvalLSP/blob/main/docs/KNOWN_LIMITATIONS.ja.md)
 を参照してください。
 
-このビルドが対象としていないプラットフォームでは、OvalLSPは同梱された
-native依存の読み込みを拒否し、そう伝えます。対象としていない*Ruby*では、
-その Ruby が `prism` と `rbs` を自前で持っているかを確認します。持って
-いればそちらで動かし、Outputチャンネルにその旨を出します — これは
-「対応している組み合わせ」ではなく「ここでは何も検証していない組み合わせ」
-です。持っていなければエラー通知が出て、Output チャンネルの詳細が
-`gem install prism rbs` を示します
+Ruby 3.4 が必要なのはサーバーで、プロジェクトではありません。プロジェクトの
+Ruby が別のものなら、新しい `prism` と `rbs` があればそこで動かし、なければ mise・
+asdf・rbenv・chruby・Homebrew でインストール済みの Ruby 3.4 で動かします。どちらを
+使ったかは Output チャンネルに出ます。どちらもなければエラー通知が出ます
 ([バージョン・互換性エラー](#バージョン互換性エラー)参照)。
 
 ## 必要環境
 
 - macOS(Apple Silicon)。
-- Ruby 3.4.x — 以下のいずれかで検出可能であること: 明示的な
-  `ovallsp.rubyExecutablePath`設定、[mise](https://mise.jdx.dev/)、
-  [asdf](https://asdf-vm.com/)、[rbenv](https://github.com/rbenv/rbenv)、
-  または[Homebrew](https://brew.sh/)(`/opt/homebrew`)。見つからない場合は
+- Ruby 3.4.x — [mise](https://mise.jdx.dev/)、[asdf](https://asdf-vm.com/)、
+  [rbenv](https://github.com/rbenv/rbenv)、chruby、[Homebrew](https://brew.sh/)
+  のいずれかで入れたもの、または `ovallsp.rubyExecutablePath` で指定したもの。
+  プロジェクト自身の Ruby である必要はありません。見つからない場合は
   [Ruby解決](#ruby解決)を参照。
 
 `bundle install`もリポジトリのチェックアウトも、手動でのgemインストールも
@@ -83,14 +81,8 @@ Homebrew経由、または明示的な`ovallsp.rubyExecutablePath`で、Ruby 3.4
 Prism・RBS)はVSIX自体に同梱されており、追加のダウンロード・
 `bundle install`・リポジトリのチェックアウトは一切発生しません。
 
-Rubyがまったく見つからない場合、検索は `PATH` の `ruby` にフォールバック
-します。それすら特定できないときはエラー通知が出て、詳細は Output
-チャンネルに出ます — ただしセッションは前もって拒否するのではなく、
-そのまま起動を試みます。見つかったRubyが、このビルドの
-native依存がコンパイルされた対象と単に異なるだけの場合は上の段落のとおりです
-— その Ruby 自身の `prism`/`rbs` があればそちらで動かし、そうしていることを
-Outputチャンネルで伝えます([Ruby解決](#ruby解決)と
-[バージョン・互換性エラー](#バージョン互換性エラー)を参照)。
+サーバーを動かせる Ruby が見つからない場合はエラー通知が出て、詳細は Output
+チャンネルに出ます。
 
 ## クイックスタート
 
@@ -123,13 +115,12 @@ Outputチャンネルで伝えます([Ruby解決](#ruby解決)と
 | `ovallsp.rubyExecutablePath` | 明示的なRuby実行系パス(自動検出をスキップ) |
 | `ovallsp.server.path` | Core Serverのentrypointを明示指定(上級者向け、[カスタムCore Serverパス](#カスタムcore-serverパス)参照) |
 | `ovallsp.observation.testCommand` | runtime型観測で使うコマンド(既定: `bundle exec rspec`) |
-| `ovallsp.diagnostics.severities` | 検査ごとの格下げ・抑制(0.4.0 開発中、既定: `{}`) |
+| `ovallsp.diagnostics.severities` | 各検査を何として報告するか(既定: `{}`) |
 
-0.4.0 では `syntax-error` に `error`、`warning`、`information`、`hint`、`none`
-を指定できます。`unknown-method`、`unknown-route-helper`、`argument-count`、
-`argument-type`、`unassigned-ivar` は `warning`、`information`、`hint`、`none`
-を受け付けます。項目を削除すると既定に戻ります。この設定から未解決定数の
-診断を有効化したり、診断モードを切り替えたりすることはできません。
+各検査に `error`、`warning`、`information`、`hint`、`none` を指定できます。例:
+`{ "unknown-method": "error", "possible-nil": "hint" }`。nil かもしれない値への
+呼び出しを報告する `possible-nil` は、指定するまで無効です。項目を削除すると既定に
+戻ります。
 
 ## Railsプロジェクトでの利用
 
@@ -172,7 +163,8 @@ platform情報を交換します。これらが一致しない場合(以前のEx
 
 OvalLSPは次の順序でRuby実行系を探します: 明示的な
 `ovallsp.rubyExecutablePath`設定 → mise → asdf → rbenv →
-Homebrew(Apple Silicon) → シェルの`PATH`。Dock/Spotlightから起動された
+Homebrew(Apple Silicon) → シェルの`PATH`。見つかった Ruby でサーバーを動かせないときは、代わりに
+インストール済みの Ruby 3.4 を使います(明示的に指定した場合はそれだけを試します)。Dock/Spotlightから起動された
 VS Codeは、通常のシェルが持つ`PATH`の追加分を持たないことがあります
 — その場合は`ovallsp.rubyExecutablePath`を明示設定するか、
 mise/asdf/rbenv/Homebrewのいずれか(`PATH`に依存せず検出可能)経由で

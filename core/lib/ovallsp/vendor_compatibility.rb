@@ -21,7 +21,16 @@ module Ovallsp
   module VendorCompatibility
     Result = Struct.new(:compatible?, :reason, keyword_init: true)
 
+    # The oldest the suite passes on, which Ruby 3.4.0 ships. Older ones load
+    # and then lack what reading a file takes. `platformCompatibility.ts` and
+    # the gemspec ask for the same.
+    MINIMUM = { prism: "1.2", rbs: "3.8" }.freeze
+
     module_function
+
+    def gems_new_enough?(**versions)
+      versions.all? { |name, version| Gem::Version.new(version) >= Gem::Version.new(MINIMUM.fetch(name)) }
+    end
 
     # `manifest_path` is `vscode/scripts/copy-core.js`'s own
     # `PLATFORM_MANIFEST.json`, written alongside `vendor/bundle` at

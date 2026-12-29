@@ -13,6 +13,16 @@ module Ovallsp
     #   (e.g. "::Foo::Bar"), plain for everything else (e.g. "company")
     # - discriminator: reserved for future overload disambiguation; nil for now
     SymbolId = Data.define(:kind, :owner, :name, :discriminator) do
+      # A local variable is one scope's, and scopes are counted per file.
+      def self.local(uri, candidate)
+        new(kind: :local_variable, owner: "#{uri}\u0000#{candidate.owner}##{candidate.scope_id}", name: candidate.name, discriminator: nil)
+      end
+
+      # A keyword parameter, as those who call the method know it.
+      def self.keyword(method, name)
+        new(kind: :keyword, owner: method.owner, name: name, discriminator: [method.kind, method.name])
+      end
+
       # The rule itself, reachable without building a SymbolId -- the
       # index also compares a bare owner string against stored ones, and
       # the diagnostics engine asks the signature environment with the

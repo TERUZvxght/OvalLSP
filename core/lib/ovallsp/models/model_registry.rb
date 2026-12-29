@@ -2,6 +2,7 @@
 
 require "set"
 require_relative "../index/symbol_id"
+require_relative "active_record_api"
 
 module Ovallsp
   module Models
@@ -11,8 +12,15 @@ module Ovallsp
     # call to make (currently: `String | nil` for a nullable column,
     # docs/design/tasks/008.5-runtime-and-index-corrections.md), not a
     # reason to drop the information here.
-    Column = Data.define(:name, :ruby_type, :nullable)
-    Association = Data.define(:name, :macro, :class_name, :optional)
+    # `location` is where the application's files say it, when they do.
+    # `cast` says the class gives the attribute a type of its own (`enum`,
+    # `serialize`, `attribute`), whatever its column holds.
+    Column = Data.define(:name, :ruby_type, :nullable, :location, :cast) do
+      def initialize(location: nil, cast: false, **) = super
+    end
+    Association = Data.define(:name, :macro, :class_name, :optional, :location) do
+      def initialize(location: nil, **) = super
+    end
     # `instance_methods`/`singleton_methods` are what this model adds on
     # top of ActiveRecord::Base, as reported by the Runtime Agent from the
     # loaded class -- attribute and dirty-tracking methods, association
@@ -36,7 +44,15 @@ module Ovallsp
       "date" => "Date",
       "json" => "Hash",
       "jsonb" => "Hash",
-      "uuid" => "String"
+      "uuid" => "String",
+      "citext" => "String",
+      "binary" => "String",
+      "time" => "Time",
+      "timestamp" => "Time",
+      "timestamptz" => "Time",
+      "hstore" => "Hash",
+      "array" => "Array",
+      "primary_key" => "Integer"
     }.freeze
 
     # Holds per-model column/association facts fetched (lazily, one model
@@ -50,9 +66,11 @@ module Ovallsp
     class ModelRegistry
       def initialize
         @models = {}
-        @active_record_api = {
-        instance: [], singleton: [], instance_with_arguments: Set.new, singleton_with_arguments: Set.new
-      }
+        # What the application's own files say of its models. The Agent's
+        # answer for a class goes before the one here.
+        @source_models = {}
+        @known = {}
+        @active_record_api = ActiveRecordApi::DEFAULT
         @generation = 0
         @mutex = Mutex.new
       end
@@ -96,7 +114,7 @@ module Ovallsp
         info = prepare_replace(name => response).fetch(name)
         @mutex.synchronize do
           @models[lookup_key(name)] = info
-          @generation += 1
+          changed_locked
         end
       end
 
@@ -123,7 +141,7 @@ module Ovallsp
       def commit_replace(replacement)
         @mutex.synchronize do
           @models = replacement.to_h { |name, info| [lookup_key(name), info] }
-          @generation += 1
+          changed_locked
         end
       end
 
@@ -136,7 +154,7 @@ module Ovallsp
           removals.each { |name| replacement.delete(lookup_key(name)) }
           prepared.each { |name, info| replacement[lookup_key(name)] = info }
           @models = replacement
-          @generation += 1
+          changed_locked
         end
       end
 
@@ -147,28 +165,45 @@ module Ovallsp
       def remove(name)
         @mutex.synchronize do
           removed = @models.delete(lookup_key(name))
-          @generation += 1 if removed
+          changed_locked if removed
           removed
         end
       end
 
-      def known_model?(name)
-        @mutex.synchronize { @models.key?(lookup_key(name)) }
+      def known_model?(name) = !model(name).nil?
+
+      # Where the source declares a column or an association.
+      def member_location(model_name, member)
+        model = @mutex.synchronize { @source_models[lookup_key(model_name)] } or return nil
+
+        (model.associations + model.columns).find { |found| found.name == member.to_s }&.location
       end
 
       def model(name)
-        @mutex.synchronize { @models[lookup_key(name)] }
+        @mutex.synchronize { find_locked(name) }
+      end
+
+      # Whether the source says anything it did not say before.
+      def replace_source(responses_by_name)
+        models = prepare_replace(responses_by_name).transform_keys { |name| lookup_key(name) }
+        @mutex.synchronize do
+          next false if models == @source_models
+
+          @source_models = models
+          changed_locked
+          true
+        end
       end
 
       def association(model_name, association_name)
         @mutex.synchronize do
-          @models[lookup_key(model_name)]&.associations&.find { |a| a.name == association_name.to_s }
+          find_locked(model_name)&.associations&.find { |a| a.name == association_name.to_s }
         end
       end
 
       def column(model_name, column_name)
         @mutex.synchronize do
-          @models[lookup_key(model_name)]&.columns&.find { |c| c.name == column_name.to_s }
+          find_locked(model_name)&.columns&.find { |c| c.name == column_name.to_s }
         end
       end
 
@@ -202,6 +237,18 @@ module Ovallsp
       # at call sites instead of in the one place that knows the keys.
       # Only a leading `::` is ignored, so `Admin::User` stays a different
       # class.
+      def find_locked(name) = @known[lookup_key(name)]
+
+      def changed_locked
+        @generation += 1
+        @known = @source_models.merge(@models) do |_name, source, reported|
+          cast = source.columns.select(&:cast).to_h { |column| [column.name, column] }
+          next reported if cast.empty?
+
+          reported.with(columns: reported.columns.map { |column| cast.fetch(column.name, column) })
+        end
+      end
+
       def lookup_key(name)
         Index::SymbolId.bare_name(name)
       end
@@ -210,13 +257,13 @@ module Ovallsp
         columns = (response[:columns] || []).map do |c|
           Column.new(
             name: c[:name].to_s, ruby_type: COLUMN_TYPE_MAP.fetch(c[:type].to_s, "Untyped"),
-            nullable: c[:null] != false
+            nullable: c[:null] != false, location: c[:location], cast: c[:cast] == true
           )
         end
         associations = (response[:associations] || []).map do |a|
           Association.new(
             name: a[:name].to_s, macro: a[:macro].to_sym, class_name: a[:className].to_s,
-            optional: a[:optional] != false
+            optional: a[:optional] != false, location: a[:location]
           )
         end
 

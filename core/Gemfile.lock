@@ -1,9 +1,9 @@
 PATH
   remote: .
   specs:
-    ovallsp (0.4.1)
-      prism (>= 0.24)
-      rbs (>= 3.0)
+    ovallsp (0.5.0)
+      prism (>= 1.2)
+      rbs (>= 3.8)
 
 GEM
   remote: https://rubygems.org/

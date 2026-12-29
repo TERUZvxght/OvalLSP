@@ -649,6 +649,37 @@ RSpec.describe Ovallsp::RuntimeAgent::Agent do
       sent_messages.first[:result]
     end
 
+    it "lists everything a class answers, inherited and private, when that is what is asked" do
+      stub_const("SurfaceParent", Class.new { def inherited_one = 1 })
+      stub_const("SurfaceChild", Class.new(SurfaceParent) do
+        def self.made = 1
+
+        private
+
+        def hidden = 1
+      end)
+
+      answer = ancestors_for(["surface:SurfaceChild"])[:classes][:"surface:SurfaceChild"]
+
+      expect(answer[:instanceMethods]).to include("inherited_one", "hidden", "to_s", "puts")
+      expect(answer[:singletonMethods]).to include("made", "new")
+      expect(answer).to include(dynamicInstance: false, dynamicSingleton: false)
+    end
+
+    it "says which side of a class answers names it does not list" do
+      stub_const("SurfaceDynamic", Class.new { def self.method_missing(name, *) = name })
+
+      expect(ancestors_for(["surface:SurfaceDynamic"])[:classes][:"surface:SurfaceDynamic"])
+        .to include(dynamicInstance: false, dynamicSingleton: true)
+    end
+
+    it "loads no file of the workspace to say what a class answers" do
+      stub_const("SurfaceLazy", Module.new)
+      SurfaceLazy.autoload(:Own, "/workspace/app/models/own.rb")
+
+      expect(ancestors_for(["surface:SurfaceLazy::Own"], root: "/workspace")[:classes][:"surface:SurfaceLazy::Own"]).to be_nil
+    end
+
     it "reports the running Object's own ancestors, which is the baseline for every answer" do
       result = ancestors_for([])
 

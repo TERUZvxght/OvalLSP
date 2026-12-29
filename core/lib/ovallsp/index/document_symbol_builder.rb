@@ -19,7 +19,10 @@ module Ovallsp
 
       def build(declarations)
         by_owner = Hash.new { |h, k| h[k] = [] }
-        declarations.each { |decl| by_owner[decl.symbol_id.owner] << decl }
+        # An enum's value is one entry, however many methods it makes; an
+        # accessor's two are two.
+        shown = declarations.uniq { |decl| decl.origin == :generated ? [decl.location, decl.symbol_id.name.end_with?("=")] : decl }
+        shown.each { |decl| by_owner[decl.symbol_id.owner] << decl }
 
         build_children(nil, by_owner)
       end

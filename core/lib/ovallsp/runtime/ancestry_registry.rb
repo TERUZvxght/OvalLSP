@@ -18,6 +18,22 @@ module Ovallsp
     # application cannot place does not defer forever.
     ClassAncestry = Data.define(:status, :foreign_ancestors)
 
+    # What a question about a surface starts with; a class's ancestors are
+    # asked for by its name alone.
+    SURFACE = "surface:"
+
+    # Every method a class answers in the running application, its
+    # inherited ones included, and nil for a side that answers others besides.
+    Surface = Data.define(:status, :instance_methods, :singleton_methods) do
+      def self.key(name) = "#{SURFACE}#{name}"
+      def self.key?(name) = name.start_with?(SURFACE)
+
+      def without?(name, singleton:)
+        names = singleton ? singleton_methods : instance_methods
+        !names.nil? && !names.include?(name)
+      end
+    end
+
     # What the running application says a class's ancestors really are.
     #
     # The unknown-method check reports only on a receiver whose ancestry
@@ -202,6 +218,8 @@ module Ovallsp
       # this class. Subtracting the same process's own Object.ancestors
       # calibrates that away without maintaining a list of what to expect.
       def build_entry(name, answer, baseline)
+        return build_surface(answer) if Surface.key?(name)
+
         return ClassAncestry.new(status: :absent, foreign_ancestors: []) unless answer.is_a?(Hash)
         if answer[:definedOutsideWorkspace] || answer["definedOutsideWorkspace"]
           return ClassAncestry.new(status: :external, foreign_ancestors: [])
@@ -212,6 +230,14 @@ module Ovallsp
 
         foreign = Array(ancestors).map(&:to_s).reject { |a| a == name || baseline.include?(a) }
         ClassAncestry.new(status: :loaded, foreign_ancestors: foreign.freeze)
+      end
+
+      def build_surface(answer)
+        return Surface.new(status: :absent, instance_methods: nil, singleton_methods: nil) unless answer.is_a?(Hash)
+
+        Surface.new(status: :loaded,
+                    instance_methods: (answer[:instanceMethods].to_set.freeze if answer[:dynamicInstance] == false),
+                    singleton_methods: (answer[:singletonMethods].to_set.freeze if answer[:dynamicSingleton] == false))
       end
     end
   end

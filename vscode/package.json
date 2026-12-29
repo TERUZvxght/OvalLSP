@@ -2,7 +2,7 @@
   "name": "ovallsp",
   "displayName": "OvalLSP",
   "description": "Semantic Ruby/Rails language features backed by a standalone Core Language Server.",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "publisher": "teruz",
   "private": true,
   "license": "MIT",
@@ -61,6 +61,11 @@
   ],
   "main": "./out/extension.js",
   "contributes": {
+    "configurationDefaults": {
+      "[ruby]": {
+        "editor.formatOnType": true
+      }
+    },
     "configuration": {
       "title": "OvalLSP",
       "properties": {
@@ -118,55 +123,120 @@
                 "information",
                 "hint",
                 "none"
-              ]
+              ],
+              "default": "error",
+              "description": "The file does not parse."
             },
             "unknown-method": {
               "type": "string",
               "enum": [
+                "error",
                 "warning",
                 "information",
                 "hint",
                 "none"
-              ]
+              ],
+              "default": "warning",
+              "description": "A method the receiver's class does not have."
             },
-            "unknown-route-helper": {
+            "private-method": {
               "type": "string",
               "enum": [
+                "error",
                 "warning",
                 "information",
                 "hint",
                 "none"
-              ]
+              ],
+              "default": "warning",
+              "description": "A private method called on another object."
+            },
+            "undefined-name": {
+              "type": "string",
+              "enum": [
+                "error",
+                "warning",
+                "information",
+                "hint",
+                "none"
+              ],
+              "default": "warning",
+              "description": "A name that is neither a local variable nor a method."
+            },
+            "unresolved-constant": {
+              "type": "string",
+              "enum": [
+                "error",
+                "warning",
+                "information",
+                "hint",
+                "none"
+              ],
+              "default": "warning",
+              "description": "A constant nothing defines. Reported once every gem in the lockfile has been read."
             },
             "argument-count": {
               "type": "string",
               "enum": [
+                "error",
                 "warning",
                 "information",
                 "hint",
                 "none"
-              ]
+              ],
+              "default": "warning",
+              "description": "Too many or too few arguments, a missing keyword, or one the method does not take."
             },
             "argument-type": {
               "type": "string",
               "enum": [
+                "error",
                 "warning",
                 "information",
                 "hint",
                 "none"
-              ]
+              ],
+              "default": "warning",
+              "description": "An argument of a type the method's signature does not accept."
+            },
+            "unknown-route-helper": {
+              "type": "string",
+              "enum": [
+                "error",
+                "warning",
+                "information",
+                "hint",
+                "none"
+              ],
+              "default": "warning",
+              "description": "A `_path` or `_url` helper with no such route."
             },
             "unassigned-ivar": {
               "type": "string",
               "enum": [
+                "error",
                 "warning",
                 "information",
                 "hint",
                 "none"
-              ]
+              ],
+              "default": "warning",
+              "description": "An instance variable a view reads and nothing assigns."
+            },
+            "possible-nil": {
+              "type": "string",
+              "enum": [
+                "error",
+                "warning",
+                "information",
+                "hint",
+                "none"
+              ],
+              "default": "none",
+              "description": "A method called on something that may be nil. Off by default."
             }
           },
-          "description": "Demote or suppress existing diagnostics. Warning checks cannot be promoted to error. Unresolved constants cannot be enabled. Remove an entry to restore its default severity."
+          "description": "What each check is reported as. Set one to `none` to turn it off, or `possible-nil` to anything else to turn it on. Remove an entry to go back to its default."
         }
       }
     },

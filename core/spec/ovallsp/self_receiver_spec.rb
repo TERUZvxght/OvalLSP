@@ -134,7 +134,7 @@ RSpec.describe "`self` as a receiver" do
     it "is an instance inside a `def` in a class nested in `class << self`" do
       source = "class W\n  class << self\n    class Inner\n      def a\n        self.foo\n      end\n    end\n  end\nend\n"
 
-      expect(self_type(source)).to eq("Inner")
+      expect(self_type(source)).to eq("W::Inner")
     end
 
     it "is unchanged inside a block" do
@@ -188,10 +188,7 @@ RSpec.describe "`self` as a receiver" do
       expect(self_type("s = \"x\"\ns.class.foo\n", receiver: "s.class")).to eq("ClassOf[String]")
     end
 
-    # **Declines**, and this example asserted `ClassOf[Class]` until a
-    # review round drove it. That answer is right for a class and wrong
-    # for a module, and `Types` holds no index and cannot tell which it
-    # has:
+    # A class's own class is `Class` and a module's is `Module`:
     #
     #   $ ruby -e '
     #   module M; end
@@ -201,12 +198,11 @@ RSpec.describe "`self` as a receiver" do
     #   # => [Module, Class, Module]
     #   # ruby 3.4.10
     #
-    # So `M.class` would have answered `Class`. Section 0 ranks a wrong
-    # answer below no answer, and nothing regresses by declining: before
-    # `024.85` this question had no answer at all.
-    it "declines for `#class` on a class object, where it cannot tell a class from a module" do
-      expect(self_type("class W\nend\nW.class.foo\n", receiver: "W.class")).to eq("Unknown")
-      expect(self_type("module M\nend\nM.class.foo\n", receiver: "M.class")).to eq("Unknown")
+    # so a name nobody has declared has no answer.
+    it "answers `Class` for `#class` on a class, and nothing where it might be a module" do
+      expect(self_type("String.class.foo\n", receiver: "String.class")).to eq("Class")
+      expect(self_type("Comparable.class.foo\n", receiver: "Comparable.class")).to eq("Unknown")
+      expect(self_type("Absent.class.foo\n", receiver: "Absent.class")).to eq("Unknown")
     end
 
     # The remaining branches of `Types.class_of`, each with a fixture
@@ -238,14 +234,11 @@ RSpec.describe "`self` as a receiver" do
         .to eq("ClassOf[NilClass] | ClassOf[String]")
     end
 
-    # And it is all-or-nothing: one branch `class_of` cannot name and the
-    # whole answer is declined, leaving `#resolve_call` to fall back.
-    # Without that rule the declined branch enters `normalize_union` as a
-    # bare Ruby nil and renders as an empty member -- ` | ClassOf[String]`
-    # -- which is a type nothing downstream can read.
-    it "declines whole for a union with a branch it cannot name" do
+    # A branch that cannot be named stays in the answer, so nothing reads
+    # the rest as the whole.
+    it "says that a union has a branch it cannot name" do
       expect(self_type("def m(p1)\n  x = 1 > 0 ? p1 : \"s\"\n  x.class.foo\nend\n", receiver: "x.class"))
-        .to eq("ClassOf[String]")
+        .to eq("ClassOf[String] | Unknown")
     end
 
     # `#class` is recognised by shape, and the shape is a receiver and
@@ -408,32 +401,35 @@ RSpec.describe "`self` as a receiver" do
                                   .map { |f| f.message[/named `(.+)`/, 1] }
     end
 
-    # **The check says nothing about a written `self`, and these two
-    # examples asserted the opposite until the corpus was driven.**
-    #
-    # `self` typed from the enclosing class body is an *upper bound*:
-    # every instance reaching the body may be a subclass that supplies the
-    # method. Measured over activesupport-8.1.3.1/lib, 289 files, with
-    # `unresolved-constant` held at 827 as the control, admitting a `self`
-    # receiver took `unknown-method` from 21 to 30 — all nine new ones
-    # `Numeric has no method named `*`` on that gem's own
-    # `self * KILOBYTE`, where `*` lives on Integer and Float.
-    #
-    # `self.labell` really is a typo and really does go unreported now.
-    # That is the trade section 0 settles: a missed report rather than a
-    # wrong one. The direction that would get both is to ask the
-    # *subclasses* rather than the class — recorded rather than built
-    # here, because it is a new query and this is a review round.
-    it "says nothing about a typo behind `self.`, and nothing about the real method either" do
+    # `self` typed from the enclosing class body is an *upper bound*: the
+    # instance reaching it may be of a subclass that supplies the method.
+    # So a name the class lacks is reported only where nothing below it has
+    # it either.
+    it "reports a typo behind `self.`, and nothing about the real method" do
       document = index("class W\n  def label; :l; end\n  def a\n    self.label\n    self.labell\n  end\nend\n")
+
+      expect(unknown_methods(document)).to eq(["labell"])
+    end
+
+    it "reports one where the ancestor is entirely a workspace one" do
+      index("class Base\n  def inherited_one; :i; end\nend\n", uri: "file:///base.rb")
+      document = index("class Sub < Base\n  def a\n    self.inherited_one\n    self.inheritedd_one\n  end\nend\n",
+                       uri: "file:///sub.rb")
+
+      expect(unknown_methods(document)).to eq(["inheritedd_one"])
+    end
+
+    it "says nothing about a method only a subclass has" do
+      index("class Circle < Shape\n  def area; 3; end\nend\n", uri: "file:///circle.rb")
+      document = index("class Shape\n  def describe\n    self.area\n    area\n  end\nend\n", uri: "file:///shape.rb")
 
       expect(unknown_methods(document)).to be_empty
     end
 
-    it "says nothing behind `self.` even where the ancestor is entirely a workspace one" do
-      index("class Base\n  def inherited_one; :i; end\nend\n", uri: "file:///base.rb")
-      document = index("class Sub < Base\n  def a\n    self.inherited_one\n    self.inheritedd_one\n  end\nend\n",
-                       uri: "file:///sub.rb")
+    it "says nothing about a method of a module a subclass includes" do
+      index("module Rounded\n  def radius; 3; end\nend\nclass Circle < Shape\n  include Rounded\nend\n",
+            uri: "file:///circle.rb")
+      document = index("class Shape\n  def describe\n    self.radius\n  end\nend\n", uri: "file:///shape.rb")
 
       expect(unknown_methods(document)).to be_empty
     end
@@ -447,17 +443,13 @@ RSpec.describe "`self` as a receiver" do
       expect(unknown_methods(document)).to be_empty
     end
 
-    # The control for that one: the check has not been switched off for
-    # the file, only for a receiver it declines to assert about.
-    # The control that keeps the two examples above from being an
-    # assertion that cannot fail: the check is switched off for a `self`
-    # receiver, not for the file it is written in.
+    # The control for that one.
     it "still reports an ordinary typo in the same body as a `self.` call" do
       document = index("class W\n  def self.correct?(v); !v.nil?; end\n  def label; :l; end\n" \
                        "  def a\n    self.class.correct?(1)\n    self.labell\n    " \
                        "W.new.definitely_not_a_member\n  end\nend\n")
 
-      expect(unknown_methods(document)).to eq(["definitely_not_a_member"])
+      expect(unknown_methods(document)).to eq(%w[labell definitely_not_a_member])
     end
   end
 end

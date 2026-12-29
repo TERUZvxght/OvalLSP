@@ -516,83 +516,74 @@ RSpec.describe Ovallsp::Rename::Planner do
     end
   end
 
-  # 0.1.14 made `attr_reader`/`attr_accessor` declare methods, and rename
-  # produced a plan that rewrote every *call site* and left
-  # `attr_accessor :name` alone: a WorkspaceEdit that breaks the file,
-  # with no warning. Before 0.1.14 no declaration existed and
-  # `prepareRename` refused outright, which was the safe answer.
-  #
-  # The same hole pre-existed for `enum`/`scope`/`delegate`; it was
-  # confined to Rails DSLs until `attr_*` put it in ordinary Ruby.
-  # `#prepare`'s own comment already said nil means "a generated/DSL-origin
-  # symbol" -- this makes that true.
-  #
-  # **`024.28`: the refusal stays and its reason changes.** 0.1.15 refused
-  # because a generated declaration had no `name_location` -- nothing to
-  # rewrite. `024.27` gave it one, so that reason is now false, and the
-  # examples below assert the reason the refusal actually rests on: the
-  # macro's argument is source the macro *reads*, and the same token
-  # spells more than this method's name.
+  # `attr_accessor :name` spells `name`, `name=` and `@name` in one word, so
+  # they are renamed together or the class stops working. What other macros
+  # read from their argument is more than names -- `delegate` calls the
+  # method on its target, `enum` stores it -- and those are refused.
   describe "a method declared by a DSL rather than a `def`" do
-    # A `let`, not a constant: a bare assignment inside a `describe` block
-    # lands on Object, where another spec file's same-named one wins.
-    let(:macro_source) { "class Widget\n  attr_accessor :name\n\n  def describe = name\nend\n" }
-
-    before do
-      index_source(macro_source)
+    def renamed(source, name, to: "title", kind: :instance_method)
+      index_source(source)
+      plan = planner.plan(sym(kind: kind, owner: "::Widget", name: name), new_name: to, generation: 1)
+      expect(plan.warnings).to eq([])
+      apply(source, plan.confirmed_edits)
     end
 
-    let(:target) { sym(kind: :instance_method, owner: "::Widget", name: "name") }
-
-    # Derived from the fixture, not typed: the 1-based line and column of
-    # the `name` inside `attr_accessor :name` -- the identifier itself,
-    # one column right of the `:` that makes it a symbol. That is the
-    # position a reader told to change the macro by hand needs; the macro
-    # call's own start, which the refusal used to quote, points at the
-    # `attr_accessor` keyword instead.
-    let(:macro_argument_position) do
-      line = macro_source.lines.index { |text| text.include?("attr_accessor") }
-      column = macro_source.lines[line].index(":name") + ":".length
-      "#{line + 1}:#{column + 1}"
+    def apply(source, edits)
+      lines = source.lines
+      edits.sort_by { |edit| edit[:range][:start].values_at(:line, :character) }.reverse_each do |edit|
+        from, to = edit[:range].values_at(:start, :end)
+        lines[from[:line]][from[:character]...to[:character]] = edit[:new_text]
+      end
+      lines.join
     end
 
-    it "refuses to start the rename" do
-      expect(planner.prepare(target)).to be_nil
+    before { index_source("class Widget\n  def describe = 1\nend\n") }
+
+    it "renames what `attr_accessor` makes of its one word together" do
+      source = <<~RUBY
+        class Widget
+          attr_accessor :name
+          def initialize = @name = "a"
+          def describe = name
+          def rename(to) = self.name = to
+        end
+        Widget.new.name += "b"
+      RUBY
+      expected = source.gsub("name +=", "title +=").gsub("@name", "@title").gsub(":name", ":title")
+                       .gsub("= name", "= title").gsub("self.name", "self.title")
+
+      ["name", "name="].each { |member| expect(renamed(source, member)).to eq(expected) }
     end
 
-    # The distinguishing value. The declaration now carries the token's
-    # own range, so a refusal that merely echoed "the macro call starts
-    # here" and a refusal that names the argument are two different
-    # strings, and only the second one can be acted on by hand.
-    it "refuses with a reason rather than emitting a partial edit" do
+    it "renames the instance variable an `attr_reader` reads with the method" do
+      source = "class Widget\n  attr_reader :name\n  def initialize = @name = 1\nend\nclass Small < Widget\n  def go = @name\nend\n"
+
+      expect(renamed(source, "@name", to: "@title", kind: :ivar)).to eq(source.gsub("name", "title"))
+    end
+
+    it "renames a scope" do
+      source = "class Widget\n  scope :recent, -> { all }\nend\nWidget.recent\n"
+
+      expect(renamed(source, "recent", to: "latest", kind: :singleton_method)).to eq(source.gsub("recent", "latest"))
+    end
+
+    it "refuses what a macro reads as more than a name, and says which" do
+      index_source("class Widget\n  delegate :name, to: :owner\n  def go = name\nend\n")
+      target = sym(kind: :instance_method, owner: "::Widget", name: "name")
       plan = planner.plan(target, new_name: "title", generation: 1)
 
+      expect(planner.prepare(target)).to be_nil
       expect(plan.confirmed_edits).to eq([])
-      expect(plan.warnings.join).to include("declared by a macro", macro_argument_position)
+      expect(plan.warnings.join).to include("`delegate`")
     end
 
-    # `024.28`. The old refusal said there was no identifier token. There
-    # is one now, and it is not this method's name: `attr_accessor :name`
-    # spells the reader, the writer `name=`, and the ivar `@name` that
-    # both use, in one token. Rewriting it is a different edit from
-    # renaming `name`, which is why refusing is still the answer.
-    it "refuses even though the declaration now has a token to point at" do
-      declaration = workspace_index.declarations_with_uri(target).map { |(_uri, decl)| decl }.first
+    it "refuses a name Ruby calls" do
+      index_source("class Widget\n  def initialize = 1\n  def to_s = \"w\"\n  def label = to_s\nend\n")
 
-      expect(declaration.name_location).not_to be_nil
-      expect(planner.prepare(target)).to be_nil
-      expect(planner.plan(target, new_name: "title", generation: 1).warnings.join)
-        .to include("not the same edit as renaming this method")
-    end
-
-    # The control against the opposite failure: refusing must not become
-    # "emit the declaration's token as an edit". If the guard were dropped
-    # this plan would carry a `:name` edit, which is the 0.1.14 shape with
-    # the halves swapped.
-    it "never offers the macro argument as an edit" do
-      plan = planner.plan(target, new_name: "title", generation: 1)
-
-      expect(plan.confirmed_edits.map { |edit| edit[:new_text] }).to eq([])
+      %w[initialize to_s].each do |name|
+        expect(planner.symbol_refusal(sym(kind: :instance_method, owner: "::Widget", name: name))).to include("Ruby calls")
+      end
+      expect(planner.symbol_refusal(sym(kind: :instance_method, owner: "::Widget", name: "label"))).to be_nil
     end
 
     # A plugin's declaration also carries no `name_location` -- it records
@@ -629,126 +620,67 @@ RSpec.describe Ovallsp::Rename::Planner do
     end
   end
 
-  # **A rename that keeps the file parsing and changes what it answers.**
-  # `Planner`'s own header argues that not touching an override is the
-  # safe boundary, because an override has a different SymbolId. It is
-  # not: the *name* is what binds the two together, and renaming one end
-  # of that binding is exactly what breaks it.
+  # The name is what binds an override to what it overrides:
   #
   #   $ ruby -e '
-  #   class Parent; def hello = 1; end
-  #   class Child < Parent; def hello = super + 1; end
-  #   p Child.new.hello
   #   class Parent2; def world = 1; end
   #   class Child2 < Parent2; def hello = super + 1; end
   #   begin; Child2.new.hello; rescue NoMethodError => e; puts e.message; end
   #   '
-  #   # => 2
-  #   #    super: no superclass method 'hello' for an instance of Child2
+  #   # => super: no superclass method 'hello' for an instance of Child2
   #   # ruby 3.4.10
   #
-  # The second half is the tree after the rename this planner accepted:
-  # `Parent#hello` became `world`, `Child#hello` was correctly left alone,
-  # and the program stopped working. Renaming the *child* is the same
-  # binding broken from the other end -- `Child.new.hello` silently
-  # reaches the parent's instead of raising.
-  #
-  # A single-symbol rename cannot preserve an override, so it is refused
-  # rather than extended to rewrite both: rewriting every same-named
-  # method on a chain is a different operation with its own failure modes,
-  # and `docs/design/tasks/042` D1 is what a fix that *resolves* rather
-  # than refuses would need. Found by the 2026-09-05 critical review, R02.
+  # so every end of it is renamed, whichever was asked for.
   describe "a method that overrides or is overridden" do
-    let(:pair) do
-      "class Parent\n  def hello = 1\nend\nclass Child < Parent\n  def hello = super + 1\nend\n"
+    def lines_renamed(source, owner, name)
+      index_source(source)
+      plan = planner.plan(sym(kind: :instance_method, owner: owner, name: name), new_name: "renamed", generation: 1)
+      plan.confirmed_edits.map { |edit| edit[:range][:start][:line] }.sort
     end
 
-    it "refuses to rename the parent's method" do
-      index_source(pair)
+    it "renames both ends, from either" do
+      pair = "class Parent\n  def hello = 1\nend\nclass Child < Parent\n  def hello = super + 1\nend\n"
 
-      plan = planner.plan(sym(kind: :instance_method, owner: "::Parent", name: "hello"),
-                          new_name: "world", generation: 1)
+      %w[::Parent ::Child].each { |owner| expect(lines_renamed(pair, owner, "hello")).to eq([1, 4]) }
+    end
+
+    it "renames every class that overrides the same method" do
+      source = "class Parent\n  def hello = 1\nend\nclass A < Parent\n  def hello = 2\nend\nclass B < Parent\n  def hello = 3\nend\nB.new.hello\n"
+
+      expect(lines_renamed(source, "::A", "hello")).to eq([1, 4, 7, 9])
+    end
+
+    it "renames through an included module" do
+      source = "module Greets\n  def hello = 1\nend\nclass Child\n  include Greets\n  def hello = super\nend\n"
+
+      expect(lines_renamed(source, "::Greets", "hello")).to eq([1, 5])
+    end
+
+    # `#method_owners` answers `::Object` and `#ancestors` `Object`.
+    it "renames through a workspace Object" do
+      source = "class Object\n  def blankish? = 1\nend\nclass A8\n  def blankish? = 2\nend\n"
+
+      expect(lines_renamed(source, "::A8", "blankish?")).to eq([1, 4])
+    end
+
+    it "leaves a name an unrelated class also declares" do
+      expect(lines_renamed("class A\n  def shared = 1\nend\nclass B\n  def shared = 2\nend\n", "::A", "shared")).to eq([1])
+    end
+
+    it "refuses a new name a subclass has" do
+      index_source("class Parent\n  def hello = 1\nend\nclass Child < Parent\n  def world = 2\nend\n")
+      plan = planner.plan(sym(kind: :instance_method, owner: "::Parent", name: "hello"), new_name: "world", generation: 1)
 
       expect(plan.refused?).to be(true)
-      expect(plan.confirmed_edits).to eq([])
+      expect(plan.warnings.join).to include("`world` is already declared by `Child`")
     end
+  end
 
-    it "refuses to rename the child's method" do
-      index_source(pair)
+  it "lists the calls it cannot be certain of" do
+    index_source("class Order\n  def total = 1\nend\nOrder.new.total\ndef go(thing) = thing.total\n[1].total\n")
+    plan = planner.plan(sym(kind: :instance_method, owner: "::Order", name: "total"), new_name: "sum", generation: 1)
 
-      plan = planner.plan(sym(kind: :instance_method, owner: "::Child", name: "hello"),
-                          new_name: "world", generation: 1)
-
-      expect(plan.refused?).to be(true)
-    end
-
-    # Through a module, not only a superclass: `include` puts the module
-    # on the chain and an override there binds the same way.
-    it "refuses when the other end is an included module" do
-      index_source("module Greets\n  def hello = 1\nend\nclass Child\n  include Greets\n  def hello = super\nend\n")
-
-      plan = planner.plan(sym(kind: :instance_method, owner: "::Greets", name: "hello"),
-                          new_name: "world", generation: 1)
-
-      expect(plan.refused?).to be(true)
-    end
-
-    # **The controls.** Without them a planner that refused every method
-    # rename would pass all three.
-    it "still renames a method no ancestor or descendant declares" do
-      index_source(pair)
-
-      plan = planner.plan(sym(kind: :instance_method, owner: "::Parent", name: "hello"),
-                          new_name: "greeting", generation: 1)
-      expect(plan.refused?).to be(true) # `Child#hello` still binds to it
-
-      solo = "class Solo\n  def only_here = 1\n  def go = only_here\nend\n"
-      index_source(solo, uri: "file:///solo.rb")
-
-      plan = planner.plan(sym(kind: :instance_method, owner: "::Solo", name: "only_here"),
-                          new_name: "renamed", generation: 1)
-
-      expect(plan.refused?).to be(false)
-      expect(plan.confirmed_edits).not_to be_empty
-    end
-
-    # **A workspace `class Object` is the other end too.** `#method_owners`
-    # answers with stored owners, which are qualified (`::Object`), and
-    # `HierarchyIndex#ancestors` names its entries bare -- so the one case
-    # `#inherited_owners`'s comment says the root classes are *kept* in
-    # the chain for was the one it could never match. Ruby:
-    #
-    #   $ ruby -e '
-    #   class Object; def blank? = :object_blank; end
-    #   class A8; def blank? = :a8_blank; end
-    #   p A8.new.blank?
-    #   class A9; def renamed = :a9; end
-    #   p A9.new.blank?
-    #   '
-    #   # => :a8_blank
-    #   #    :object_blank
-    #   # ruby 3.4.10
-    #
-    # Renaming `A8#blank?` makes every `A8` call reach `Object`'s instead
-    # of raising. Found by cold review.
-    it "refuses when the other end is a workspace Object" do
-      index_source("class Object\n  def blank? = 1\nend\nclass A8\n  def blank? = 2\nend\n")
-
-      plan = planner.plan(sym(kind: :instance_method, owner: "::A8", name: "blank?"),
-                          new_name: "empty_ish", generation: 1)
-
-      expect(plan.refused?).to be(true)
-    end
-
-    # Two unrelated classes may share a method name without either
-    # overriding the other, and renaming one of them is ordinary.
-    it "still renames a name an unrelated class also declares" do
-      index_source("class A\n  def shared = 1\nend\nclass B\n  def shared = 2\nend\n")
-
-      plan = planner.plan(sym(kind: :instance_method, owner: "::A", name: "shared"),
-                          new_name: "renamed", generation: 1)
-
-      expect(plan.refused?).to be(false)
-    end
+    expect(plan.confirmed_edits.map { |edit| edit[:range][:start][:line] }).to contain_exactly(1, 3)
+    expect(plan.dynamic_candidates.map { |place| place[:range][:start][:line] }).to include(4)
   end
 end

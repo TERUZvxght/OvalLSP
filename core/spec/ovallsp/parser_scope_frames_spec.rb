@@ -495,15 +495,11 @@ RSpec.describe "Ovallsp::ParserService and the scope frame a local variable bind
     #   # => ["helper(limit:)", "LocalVariableReadNode", "limit:"]
     #   # ruby 3.4.10
     #
-    # Two of those slices carry the colon and one does not, which is the
-    # whole argument: the comparison declines two of the three by
-    # accident and says nothing about the third, while the node above
-    # says the same thing about all three on purpose. The pattern is the
-    # worst of them to rewrite, because with an `else` branch nothing
-    # raises -- the `case` quietly matches something else.
-    it "declines a hash pattern's shorthand binding, whose range is the pattern's key too" do
+    # Two of those slices carry the colon and one does not; all three are
+    # recorded with it, because all three are the key as well.
+    it "records a hash pattern's shorthand binding" do
       expect(positions("def m(h)\n  case h\n  in {a:}\n    a\n  end\nend\n"))
-        .to eq([["a", 3, 4], ["h", 0, 6], ["h", 1, 7]])
+        .to eq([["a", 2, 6], ["a", 3, 4], ["h", 0, 6], ["h", 1, 7]])
     end
 
     # The hash-literal spelling of the same read, recorded for the same
@@ -514,10 +510,7 @@ RSpec.describe "Ovallsp::ParserService and the scope frame a local variable bind
         .to eq([["a", 1, 2], ["a", 2, 7], ["a", 3, 2], ["h", 2, 2]])
     end
 
-    # The control the two declines need, and it is the distinguishing
-    # one: written out, the pattern binds through a range of its own and
-    # is recorded. So the decline is about the *shorthand*, not about
-    # patterns.
+    # Written out, the pattern binds through a range of its own.
     it "records a pattern binding the source writes out in full" do
       expect(positions("def m(h)\n  case h\n  in {a: v}\n    v\n  end\nend\n"))
         .to eq([["h", 0, 6], ["h", 1, 7], ["v", 2, 9], ["v", 3, 4]])
@@ -582,13 +575,10 @@ RSpec.describe "Ovallsp::ParserService and the scope frame a local variable bind
       expect(positions("def m(value)\n  value * 2\nend\n")).to eq([["value", 0, 6], ["value", 1, 2]])
     end
 
-    # **The two keyword nodes stay out, and that is the entry's own
-    # exception rather than a shortfall.** `def m(by:)` spells the
-    # method's interface: rewriting that `by` renames the keyword every
-    # caller passes, which is a different edit from renaming a local and
-    # one no caller in the workspace would be given. `024.272`.
-    it "declines a keyword parameter, whose name is the method's interface" do
-      expect(positions("def m(by:)\n  by * 2\nend\n")).to eq([["by", 1, 2]])
+    # Who calls a block cannot be told, and the name is what they write.
+    it "records a method's keyword parameter, and not a block's" do
+      expect(positions("def m(by:)\n  by * 2\nend\n")).to eq([["by", 0, 6], ["by", 1, 2]])
+      expect(positions("take { |by:|\n  by * 2\n}\n")).to eq([["by", 1, 2]])
     end
 
     # `*rest`, `**opts` and `&blk` do bind ordinary locals, and their
@@ -706,9 +696,8 @@ RSpec.describe "Ovallsp::ParserService and the scope frame a local variable bind
         .to eq("def m\n  renamed = 0\n  renamed += 1\n  renamed ||= 2\n  other, renamed = 1, 3\n  renamed\nend\n")
     end
 
-    # **Three answers were available and 0.2.17 weighed two.** `in {a:}`
-    # binds `a` from the key `a:`, so rewriting it changes which values
-    # the `case` matches:
+    # `in {a:}` binds `a` from the key `a:`, so rewriting the key changes
+    # which values the `case` matches, and the key has to stay:
     #
     #   $ ruby -e '
     #   def before(h) = (case h; in {a:} then a + 1; else :fell_through; end)
@@ -720,21 +709,10 @@ RSpec.describe "Ovallsp::ParserService and the scope frame a local variable bind
     #   # => :fell_through
     #   # ruby 3.4.10
     #
-    # `024.272` chose to leave the key and rewrite the use, on the
-    # argument that a partial rename stops the file running and is
-    # therefore louder than a `case` that silently takes the other
-    # branch. Both of those are wrong answers; the third answer is to
-    # **refuse**, which section 0 ranks above either, and which is what
-    # every other unrenameable shape here already does.
-    #
-    # 0.3.0 takes it, not as a decision about patterns but as a
-    # consequence of one about bindings: the planner refuses a local
-    # whose binding site it does not record, and this binding is one of
-    # the two it does not. `024.273`.
-    it "refuses a hash pattern's shorthand rather than renaming half of it" do
+    it "keeps the key of a hash pattern's shorthand" do
       source = "def m(h)\n  case h\n  in {a:}\n    a\n  end\nend\n"
 
-      expect(renamed(source, 3, 4, "renamed")).to eq(source)
+      expect(renamed(source, 3, 4, "renamed")).to eq("def m(h)\n  case h\n  in {a: renamed}\n    renamed\n  end\nend\n")
     end
 
     it "rewrites a pattern binding the source writes out, so the renamed file still runs" do

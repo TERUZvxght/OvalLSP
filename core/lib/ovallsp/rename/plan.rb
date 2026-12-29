@@ -15,9 +15,9 @@ module Ovallsp
     #   rename is refused (a conflict, an invalid new name, or a
     #   generated/DSL-origin symbol) -- refusal is `confirmed_edits: []`
     #   plus a `warnings` entry explaining why, not an exception.
-    # - dynamic_candidates: reserved for `send`/`public_send`-style call
-    #   sites a future rename-preview might surface (Task 014 doesn't
-    #   collect these as reference candidates at all yet) -- always [].
+    # - dynamic_candidates: `[{ uri:, range: }]` -- the calls of the name
+    #   on something whose type is not known. They are not edited, and the
+    #   user is told where they are.
     # - conflicts: `[{ reason: }]` -- a non-empty conflicts list is what
     #   actually causes confirmed_edits to be refused/empty; kept
     #   separate from `warnings` so a caller can distinguish "refused

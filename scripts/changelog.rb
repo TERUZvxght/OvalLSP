@@ -66,13 +66,26 @@ module Changelog
   #
   # `expected` is the version the entry is about: what
   # `vscode/package.json` says once the bump has happened, and what
-  # `--version` says while it is being prepared.
-  def complaints(english, japanese, expected)
+  # `--version` says while it is being prepared. `releasing` is whether
+  # it is about to be published, and not only being worked on.
+  def complaints(english, japanese, expected, releasing: false)
     newest = { EN => sections(english).first, JA => sections(japanese).first }
     missing = newest.select { |_, section| section.nil? }.keys
     return missing.map { |path| "#{path} carries no release section at all." } if missing.any?
 
-    version_complaints(newest, expected) + shape_complaints(newest) + parity_complaints(newest)
+    version_complaints(newest, expected) + shape_complaints(newest) + parity_complaints(newest) +
+      (releasing ? unreleased_complaints(newest) : [])
+  end
+
+  UNRELEASED = /unreleased|未リリース|未公開/i
+
+  def unreleased_complaints(newest)
+    newest.filter_map do |path, section|
+      said = section.heading[UNRELEASED] or next
+
+      "#{path}'s #{section.version} heading says #{said}, and that is what its readers would be shown " \
+        "once it is published. Say what the release is instead."
+    end
   end
 
   def version_complaints(newest, expected)

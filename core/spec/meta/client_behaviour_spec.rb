@@ -67,6 +67,18 @@ RSpec.describe "what we rely on the client to do" do
       expect(handle_diagnostics).not_to include("version")
     end
 
+    it "passes on the message of an error that answers prepareRename" do
+      source = File.read(File.join(File.dirname(CLIENT_LIB), "rename.js"), encoding: "UTF-8")
+
+      expect(source[source.index("const prepareRename = ")..]).to include("throw new Error(error.message)")
+    end
+
+    it "says it can rename files in a workspace edit" do
+      source = File.read(CLIENT_LIB, encoding: "UTF-8")
+
+      expect(source[/workspaceEdit\.resourceOperations = .*/]).to include("ResourceOperationKind.Rename")
+    end
+
     it "queues the diagnostics by uri, last write winning" do
       expect(handle_diagnostics).to include("this._diagnosticQueue.set(params.uri, params.diagnostics)")
     end

@@ -481,6 +481,31 @@ RSpec.describe "Ovallsp::Server unassigned instance variable reads (0.2.0)" do
     end
   end
 
+  # What `rails new` writes into `ApplicationController` assigns nothing.
+  it "still reports a typo under the class-body calls Rails itself defines" do
+    controller = <<~RUBY
+      class UsersController
+        allow_browser versions: :modern
+        rescue_from KeyError, with: :gone
+        around_action :with_tenant
+
+        def show
+          @user = 1
+        end
+
+        private
+
+        def with_tenant
+          @tenant = 1
+          yield
+        end
+      end
+    RUBY
+
+    expect(run_server(controller: controller, view: "<%= @tenant %>\n")).to be_empty
+    expect(run_server(controller: controller, view: "<%= @usr %>\n")).not_to be_empty
+  end
+
   it "says nothing when no controller action corresponds to the view" do
     controller = <<~RUBY
       class UsersController
@@ -583,22 +608,12 @@ RSpec.describe "Ovallsp::Server unassigned instance variable reads (0.2.0)" do
     server.send(:assigned_ivars_for, document.uri)
   end
 
-  # The one thing `ivar_sources_fully_enumerable?` still decides on its
-  # own, and the one no source fixture can reach: a module mixed in by
-  # the *running application* rather than by any file in the workspace --
-  # a gem's concern included into `ApplicationController` by the gem's
-  # own code. The hierarchy index knows it because the Runtime Agent
-  # said so; no workspace class body mentions it, so
-  # `class_body_is_accounted_for?` sees nothing, and its methods are
-  # never walked. Asserted through the predicate directly because
-  # standing up an Agent for it is not something this suite can do.
+  # A module mixed in by the *running application* rather than by any file
+  # in the workspace: the hierarchy index knows it because the Runtime Agent
+  # said so, and there is no source of it to read.
   describe "a mixin known only to the running application" do
     let(:server) do
       Ovallsp::Server.new(input: StringIO.new(""), output: output, logger: logger)
-    end
-    let(:document) do
-      Ovallsp::TextDocument.new(uri: "file:///c.rb", text: "class UsersController\nend\n",
-                                version: 1, language_id: "ruby")
     end
 
     def entry(origin)
@@ -607,11 +622,10 @@ name: "Tenantable", kind: :module, origin: origin, location: nil
       )
     end
 
-    it "is not enumerable when the chain carries an included module" do
+    it "is not enumerable when the chain carries a module nobody can read" do
       allow(server.instance_variable_get(:@hierarchy_index)).to receive(:ancestors).and_return([entry(:include)])
 
-      expect(server.send(:controller_ivars).send(:ivar_sources_fully_enumerable?, "::UsersController",
-                         [["::UsersController", document]])).to be(false)
+      expect(server.send(:controller_ivars).send(:mixed_in_ivar_names, "::UsersController")).to be_nil
     end
 
     # And the call site, not only the predicate: removing the line that
@@ -634,8 +648,7 @@ name: "Tenantable", kind: :module, origin: origin, location: nil
     it "is enumerable when the chain carries only a superclass" do
       allow(server.instance_variable_get(:@hierarchy_index)).to receive(:ancestors).and_return([entry(:superclass)])
 
-      expect(server.send(:controller_ivars).send(:ivar_sources_fully_enumerable?, "::UsersController",
-                         [["::UsersController", document]])).to be(true)
+      expect(server.send(:controller_ivars).send(:mixed_in_ivar_names, "::UsersController")).to eq([])
     end
   end
 

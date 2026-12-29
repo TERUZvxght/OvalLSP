@@ -129,7 +129,7 @@ RSpec.describe "Ovallsp::Server non-ASCII position handling (Task 008.5)" do
 
     locations = sent_messages.first[:result]
     expect(locations).to include(
-      uri: "file:///widget.rb", range: { start: { line: 0, character: 0 }, end: { line: 1, character: 3 } }
+      uri: "file:///widget.rb", range: { start: { line: 0, character: 6 }, end: { line: 0, character: 12 } }
     )
   end
 

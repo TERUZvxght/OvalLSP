@@ -456,10 +456,12 @@ RSpec.describe Ovallsp::ParserService do
       expect(ancestor_facts(summary).map(&:target)).to eq(%w[Comparable Enumerable])
     end
 
-    it "does not record include/prepend/extend called with an explicit receiver (out of scope: dynamic reopening)" do
-      summary = service.summarize(document("SomeClass.include(Foo)\n"))
+    it "records include called on a class from outside its body, and not on what is no constant" do
+      summary = service.summarize(document("SomeClass.include(Foo)\nsome_class.include(Bar)\n"))
 
-      expect(ancestor_facts(summary)).to be_empty
+      expect(ancestor_facts(summary)).to contain_exactly(
+        have_attributes(owner: "::SomeClass", relation: :include, target: "Foo")
+      )
     end
 
     it "captures `alias new old` (the keyword form)" do
@@ -609,20 +611,39 @@ RSpec.describe Ovallsp::ParserService do
   describe "Rails DSL generated methods (Task 017)" do
     def generated(summary) = summary.generated_method_facts
 
-    it "generates a predicate method per enum value, keyword-argument form" do
+    it "generates an enum's methods, keyword-argument form" do
       summary = service.summarize(document("class Widget\n  enum status: { active: 0, archived: 1 }\nend\n"))
 
-      expect(generated(summary)).to contain_exactly(
-        have_attributes(owner: "::Widget", name: "active?", kind: :instance_method, origin: :enum,
-                         return_type: Ovallsp::Types::Nominal.new(name: "Boolean")),
-        have_attributes(owner: "::Widget", name: "archived?", kind: :instance_method, origin: :enum)
+      made = generated(summary)
+      expect(made.map { |fact| [fact.owner, fact.origin] }.uniq).to eq([["::Widget", :enum]])
+      expect(made.to_h { |fact| [fact.name, fact.return_type.to_s] }).to eq(
+        "statuses" => "Hash",
+        "active?" => "Boolean", "active!" => "Boolean", "active" => "Relation[Widget]", "not_active" => "Relation[Widget]",
+        "archived?" => "Boolean", "archived!" => "Boolean", "archived" => "Relation[Widget]", "not_archived" => "Relation[Widget]"
       )
     end
 
-    it "generates a predicate method per enum value, positional-array form" do
+    # The rules are ActiveRecord::Enum's (`#_enum`, activerecord 8.1).
+    {
+      "enum :status, %i[on], prefix: true" => %w[status_on status_on! status_on? not_status_on statuses],
+      "enum :status, %i[on], suffix: :mode" => %w[on_mode on_mode! on_mode? not_on_mode statuses],
+      "enum :status, on: 0" => %w[on on! on? not_on statuses],
+      "enum :status, %i[on], scopes: false" => %w[on! on? statuses],
+      "enum :status, %i[on], instance_methods: false" => %w[on not_on statuses],
+      "enum status: %i[on], _prefix: :is" => %w[is_on is_on! is_on? not_is_on statuses],
+      "enum status: %i[on], kind: %i[big]" => %w[on on! on? not_on statuses big big! big? not_big kinds]
+    }.each do |source, names|
+      it "generates what `#{source}` makes" do
+        summary = service.summarize(document("class Widget\n  #{source}\nend\n"))
+
+        expect(generated(summary).map(&:name)).to match_array(names)
+      end
+    end
+
+    it "generates an enum's methods, positional-array form" do
       summary = service.summarize(document("class Widget\n  enum :status, %i[active archived]\nend\n"))
 
-      expect(generated(summary).map(&:name)).to contain_exactly("active?", "archived?")
+      expect(generated(summary).map(&:name)).to include("active?", "archived?")
     end
 
     it "also records the enum-generated methods as ordinary Declarations (origin: :generated)" do
@@ -689,10 +710,10 @@ RSpec.describe Ovallsp::ParserService do
       hash = service.summarize(document("class Widget\n  enum status: { SOME_CONST => 0 }\nend\n"))
 
       expect(generated(splat).map(&:name)).to eq([])
-      expect(generated(array).map(&:name)).to eq([])
-      expect(generated(hash).map(&:name)).to eq([])
+      expect(generated(array).map(&:name)).to eq(["statuses"])
+      expect(generated(hash).map(&:name)).to eq(["statuses"])
       expect([splat, array, hash].flat_map { |s| s.declarations.map { |d| d.symbol_id.name } })
-        .to eq(["::Widget", "::Widget", "::Widget"])
+        .to eq(["::Widget", "::Widget", "statuses", "::Widget", "statuses"])
     end
   end
 
@@ -765,7 +786,7 @@ RSpec.describe Ovallsp::ParserService do
 
     def sites(summary)
       summary.reference_candidates
-             .reject { |c| c.kind == :constant }
+             .reject { |c| %i[constant keyword].include?(c.kind) }
              .select { |c| c.location[:start][:line] == 5 }
              .sort_by { |c| c.location[:start][:character] }
              .map do |c|
@@ -775,26 +796,20 @@ RSpec.describe Ovallsp::ParserService do
              end
     end
 
-    # `take` and the `{ name: }` standing for the *method* are the
-    # controls. Both are on the same line as the two flagged sites, and
-    # both have to come back with the flag clear and a range that is the
-    # identifier alone -- a rule applied to every implicit value, or to
-    # every site on the line, fails here.
+    # `take` is the control, on the same line as the flagged sites: the
+    # flag clear and a range that is the identifier alone. The `{ name: }`
+    # standing for a *method* is one token doing two jobs like a local's.
     it "records one flagged site per shorthand, and leaves the ordinary sites alone" do
       expect(sites(described_class.new.summarize(document(source)))).to eq(
         [[:local_variable, "label", "label:", true],
          [:method_call, "take", "take", false],
          [:local_variable, "label", "label:", true],
-         [:method_call, "name", "name", false]]
+         [:method_call, "name", "name:", true]]
       )
     end
 
     # **A pattern match's `in { a: }` is an `ImplicitNode` too**, and it
-    # is the shape that punishes a guard written as "any local node":
-    # its range is the identifier *without* the colon, so expanding
-    # there would write a key that is not in the source. Prism tells the
-    # two apart and this reads the distinction rather than the class
-    # name:
+    # its range is the identifier *without* the colon:
     #
     #   $ ruby -rprism -e '
     #   h = Prism.parse(%q(a = 1; { a: })).value.statements.body.last.elements.first.value
@@ -804,17 +819,12 @@ RSpec.describe Ovallsp::ParserService do
     #   # => [["a:", Prism::LocalVariableReadNode], ["a", Prism::LocalVariableTargetNode]]
     #   # ruby 3.4.10
     #
-    # What the pattern's binding site records is `024.260`'s business,
-    # not this one's: it is a target node and this parser records no
-    # target nodes at all. The assertion is that nothing on that line
-    # carries the flag, which is what stays true whichever way `024.260`
-    # goes.
-    it "leaves a pattern match's shorthand to the ordinary walk" do
+    # Recorded with the colon, `{ a: }` becomes `{ a: new }` in both.
+    it "records a pattern match's shorthand as a binding, colon included" do
       pattern = "def go\n  a = 1\n  case a\n  in { a: }\n    a\n  end\nend\n"
-      summary = described_class.new.summarize(document(pattern))
+      flagged = described_class.new.summarize(document(pattern)).reference_candidates.select(&:implicit_hash_value)
 
-      flagged = summary.reference_candidates.select(&:implicit_hash_value)
-      expect(flagged).to be_empty
+      expect(flagged.map { |found| [found.location[:start][:character], found.location[:end][:character], found.write] }).to eq([[7, 9, true]])
     end
   end
 end

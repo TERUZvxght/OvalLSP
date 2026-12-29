@@ -143,6 +143,19 @@ RSpec.describe Ovallsp::Semantic::HierarchyIndex do
     expect(names(index.ancestors("Admin"))).not_to include("::User")
   end
 
+  it "keeps what another file still says when one of them stops saying it" do
+    text = "class Admin < User\n  include Named\n  alias_method :title, :name\nend\n"
+    index_source("class User\nend\nmodule Named\nend\n", uri: "file:///user.rb")
+    index_source(text, uri: "file:///admin.rb")
+    index_source(text, uri: "file:///admin_again.rb")
+    said = [names(index.ancestors("Admin")), index.aliases("Admin").length]
+
+    index_source("class Admin\nend\n", uri: "file:///admin_again.rb", version: 2)
+
+    expect(said).to eq([%w[::Admin ::Named ::User Object Kernel BasicObject], 2])
+    expect([names(index.ancestors("Admin")), index.aliases("Admin").length]).to eq([said.first, 1])
+  end
+
   it "bumps generation on every applied replace/remove" do
     expect(index.generation).to eq(0)
 
@@ -215,7 +228,7 @@ RSpec.describe Ovallsp::Semantic::HierarchyIndex do
     it "reflects a signature environment that reloaded under it" do
       workspace = Ovallsp::WorkspaceIndex.new
       signatures = instance_double(Ovallsp::Signatures::Environment)
-      allow(signatures).to receive(:declares?).and_return(false)
+      allow(signatures).to receive_messages(declares?: false, ancestors: [])
       gems = Ovallsp::Semantic::GemIndex.from_agent(
         { gems: { "ar-1.0.0": { classes: [
           { name: "ActiveRecord::Relation",
@@ -253,7 +266,7 @@ RSpec.describe Ovallsp::Semantic::HierarchyIndex do
       # without one, so a fixture that omits it never reaches the input
       # this example is about.
       signatures = instance_double(Ovallsp::Signatures::Environment)
-      allow(signatures).to receive(:declares?).and_return(false)
+      allow(signatures).to receive_messages(declares?: false, ancestors: [])
       index = described_class.new(workspace_index: workspace, signatures: signatures)
       summary = summarize("class Widget < Relation\nend\n", "file:///a.rb")
       workspace.replace_file(summary)

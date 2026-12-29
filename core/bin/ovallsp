@@ -32,6 +32,12 @@ Ovallsp::VendorBootstrap.activate!(
 require "optparse"
 require_relative "../lib/ovallsp"
 
+unless Ovallsp::VendorCompatibility.gems_new_enough?(prism: Prism::VERSION, rbs: RBS::VERSION)
+  warn "ovallsp: this Ruby has prism #{Prism::VERSION} and rbs #{RBS::VERSION}, which are too old to run on. " \
+       "Run `gem install prism rbs` with it, or start ovallsp with Ruby 3.4 or later."
+  exit 1
+end
+
 stdio = false
 
 OptionParser.new do |opts|

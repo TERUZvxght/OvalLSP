@@ -130,7 +130,8 @@ module Ovallsp
       home = ENV["HOME"] || ENV["USERPROFILE"]
       return text if home.nil? || home.empty?
 
-      text.gsub(home, "~")
+      # The whole of a directory's name: `/root` is not in `lib/rooted.rb`.
+      text.gsub(/#{Regexp.escape(home)}(?![\w-])/, "~")
     end
 
     # Applied to the generic-token pattern *after* the more specific

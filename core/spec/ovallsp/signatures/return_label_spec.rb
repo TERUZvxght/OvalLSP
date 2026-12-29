@@ -50,7 +50,7 @@ it "keeps the declared words when the conversion lost something inside the brack
   overloads = overloads_for("::Array", :each)
 
   expect(overloads).not_to be_nil, "no RBS signature for Array#each -- the fixture, not the fix"
-  expect(overloads.first.return_label).to eq("Enumerator[Elem, self]")
+  expect(overloads.map(&:return_label)).to include(a_string_matching(/\AEnumerator\[E(lem)?, self\]\z/))
 end
 
 # And the `::` goes, because every other reader in this tree renders a
@@ -62,13 +62,13 @@ it "renders the declared words the way the rest of the tree renders a name" do
 
   expect(enumerator).not_to be_nil, "no Array#map overload whose conversion lost anything"
   expect(enumerator.return_label).not_to include("::")
-  expect(enumerator.return_label).to eq("Enumerator[Elem, Array[untyped]]")
+  expect(enumerator.return_label).to match(/\AEnumerator\[E(lem)?, Array\[untyped\]\]\z/)
 end
 
-  it "leaves the model's type alone" do
+  it "keeps `self` as a placeholder for whoever knows the receiver" do
     overloads = overloads_for("::Array", :push)
 
-    expect(overloads.map(&:return_type)).to all(eq(Ovallsp::Types::UNKNOWN))
+    expect(overloads.map(&:return_type)).to all(eq(Ovallsp::Signatures::TypeConverter::SELF))
   end
 
   # The other side of the rule, and it was written the wrong way round
@@ -98,7 +98,7 @@ end
       workspace_index: workspace_index
     )
     overload = overloads_for("::Array", :push).first
-    label = service.send(:rbs_signature, :push, overload)[:label]
+    label = service.send(:rbs_signature, :push, overload, {})[:label]
 
     expect(label).to end_with("-> self")
     expect(label).not_to include("Unknown")

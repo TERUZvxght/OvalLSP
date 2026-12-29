@@ -196,6 +196,16 @@ response: `objectAncestors`(そのプロセスの`Object.ancestors`)と、
   ワークスペースのファイルからしか知らない。どちらもCoreの静的な読みを
   そのまま残す。
 
+`surface:Name` と書いた名前には、起動したアプリケーションのそのクラスが
+実際に応答するメソッド名を返す。コントローラ・ジョブ・メーラーなど、
+フレームワークやgemが起動時にメソッドを加えるクラスの検査に使う。
+
+- `{"instanceMethods": [...], "singletonMethods": [...], "dynamicInstance": false,
+  "dynamicSingleton": false}` — private/protectedを含む全メソッド名。`dynamic*`は
+  `method_missing`か`respond_to_missing?`があり、一覧だけでは決まらないことを示す;
+- `null` — 読み込まれていないワークスペースのクラスか、アプリケーションが知らない
+  名前。答えるためにワークスペースのファイルを読み込むことはない。
+
 ### agent/routeLocation
 
 **未実装。** `core/lib`のどこもこのメソッドを名指していない。routeの位置は

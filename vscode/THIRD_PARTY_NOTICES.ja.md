@@ -28,9 +28,9 @@
 | パッケージ | バージョン | ライセンス |
 |---|---|---|
 | [balanced-match](https://github.com/juliangruber/balanced-match) | 1.0.2 | MIT |
-| [brace-expansion](https://github.com/juliangruber/brace-expansion) | 2.1.2 | MIT |
+| [brace-expansion](https://github.com/juliangruber/brace-expansion) | 2.1.8 | MIT |
 | [minimatch](https://github.com/isaacs/minimatch) | 5.1.9 | ISC |
-| [semver](https://github.com/npm/node-semver) | 7.8.5 | ISC |
+| [semver](https://github.com/npm/node-semver) | 7.8.6 | ISC |
 | [vscode-jsonrpc](https://github.com/microsoft/vscode-languageserver-node) | 8.2.0 | MIT |
 | [vscode-languageclient](https://github.com/microsoft/vscode-languageserver-node) | 9.0.1 | MIT |
 | [vscode-languageserver-protocol](https://github.com/microsoft/vscode-languageserver-node) | 3.17.5 | MIT |

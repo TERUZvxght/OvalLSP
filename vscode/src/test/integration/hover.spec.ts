@@ -21,9 +21,7 @@ describe('OvalLSP extension (Extension Development Host)', () => {
     // below bounded rather than a guess at how long that takes.
     // Extension id is `${publisher}.${name}` -- must track package.json's
     // own `publisher` field (changed ovallsp -> teruz), not a hardcoded
-    // string; this broke silently once before for exactly that reason,
-    // since `npm run test:integration` isn't part of CI (no display
-    // server) and nobody re-ran it by hand after the publisher rename.
+    // string; this broke silently once before for exactly that reason.
     const extensionId = `${require('../../../package.json').publisher}.${require('../../../package.json').name}`;
     const extension = vscode.extensions.getExtension(extensionId);
     assert.ok(extension, `expected the ${extensionId} extension to be installed in the test host`);
@@ -75,28 +73,23 @@ describe('OvalLSP extension (Extension Development Host)', () => {
     const hovers = await pollForHover(new vscode.Position(5, 4), 10000);
 
     assert.ok(hovers && hovers.length > 0, 'expected at least one hover result for the local variable reference');
-    assert.strictEqual(hoverText(hovers!), 'String');
+    assert.strictEqual(hoverText(hovers!), '```ruby\nname: String\n```');
   });
 
-  it('resolves a receiver-qualified call to its real declaration (Origin/Defined)', async function () {
+  it('resolves a receiver-qualified call to its real declaration', async function () {
     this.timeout(30000);
 
     // `App.new.call` on line 10 (1-indexed); `call` starts at character 8.
     // This exercises the same receiver-type-before-dot path Hover and
-    // Completion share (Task 013), so the origin/definition lines only
-    // appear when the Core Server has actually resolved `App.new`'s type
-    // and looked up `#call` on it -- never coincidentally.
+    // Completion share (Task 013), so the signature and the link to line 4
+    // only appear when the Core Server has actually resolved `App.new`'s
+    // type and looked up `#call` on it -- never coincidentally.
     const hovers = await pollForHover(new vscode.Position(9, 8), 10000);
 
     assert.ok(hovers && hovers.length > 0, 'expected at least one hover result for the receiver-qualified call');
-    const content = hoverText(hovers!);
-    // VS Code's Markdown renderer substitutes `&nbsp;` for a literal space
-    // in hover content; a plain `assert.strictEqual`/space-only regex would
-    // pass on the raw LSP payload but fail on what the editor actually
-    // renders (the same trap the original, since-removed placeholder
-    // assertion was worked around for).
-    const escapedUri = fileUri.toString().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    assert.match(content, /Origin:(?:\s|&nbsp;)source(?:\s|&nbsp;)declaration/);
-    assert.match(content, new RegExp(`Defined:(?:\\s|&nbsp;)${escapedUri}:4`));
+    assert.strictEqual(
+      hoverText(hovers!),
+      `\`\`\`ruby\ncall() -> String\n\`\`\`\n\n[app.rb:4](${fileUri.toString()}#L4)`
+    );
   });
 });

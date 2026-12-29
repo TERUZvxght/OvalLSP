@@ -165,6 +165,13 @@ module Ovallsp
     module BuiltInGenericRules
       module_function
 
+      # The rules every consumer shares. Registered once: nothing about
+      # them depends on the workspace.
+      def registry
+        @registry ||= GenericRuleRegistry.new.tap { |rules| install(rules) }
+      end
+
+
       ENUMERABLE_LIKE = %w[Array Relation CollectionProxy].freeze
 
       # `024.87`. Every one of these answered `Post::ActiveRecord_Relation`

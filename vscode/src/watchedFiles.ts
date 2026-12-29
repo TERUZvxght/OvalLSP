@@ -18,4 +18,4 @@
 // The signature and schema entries are deliberately *not* in Core's
 // indexing set -- they are watched for a different reason, and the check
 // knows them as such.
-export const WATCHED_FILES_GLOB = '**/{*.rb,*.rake,*.rbs,*.rbi,*.erb,Gemfile.lock,db/structure.sql}';
+export const WATCHED_FILES_GLOB = '**/{*.rb,*.rake,*.rbs,*.rbi,*.erb,Gemfile.lock,gems.locked,rbs_collection.lock.yaml,db/structure.sql}';

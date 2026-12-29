@@ -119,4 +119,35 @@ RSpec.describe Ovallsp::Types do
       expect(described_class.substitute(user, { "T" => described_class::NIL })).to eq(user)
     end
   end
+
+  # What a method that walks a tree answers holds itself, once more for
+  # every reading: `case object when Hash ... when Array ...`.
+  describe ".bounded" do
+    def array(type) = described_class::Generic.new(name: "Array", type_arg: type)
+    def hash(type) = described_class::Generic.new(name: "Hash", type_args: [string, type])
+    def either(*types) = described_class.normalize_union(types)
+
+    let(:string) { described_class.core("String") }
+    let(:integer) { described_class.core("Integer") }
+
+    it "keeps what can be read as it is" do
+      type = either(array(string), array(integer), hash(array(string)))
+
+      expect(described_class.bounded(type)).to equal(type)
+    end
+
+    it "says nothing of what is below so many containers" do
+      type = 6.times.reduce(string) { |inner, _| array(inner) }
+
+      expect(described_class.bounded(type).to_s).to eq("Array[Array[Array[Array[Unknown]]]]")
+    end
+
+    it "makes one list of the lists inside a container" do
+      type = 6.times.reduce(string) { |inner, _| either(array(inner), hash(inner)) }
+
+      expect(described_class.weight(type)).to be > described_class::MAX_WEIGHT
+      expect(described_class.weight(described_class.bounded(type))).to be <= described_class::MAX_WEIGHT
+      expect(described_class.bounded(array(either(array(type), array(integer)))).to_s).not_to include("Array[Integer]")
+    end
+  end
 end

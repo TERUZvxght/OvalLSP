@@ -64,9 +64,10 @@ RSpec.describe "Ovallsp::ParserService and a Struct or Data constant's members" 
     expect(generated("C = Class.new(Object)\n", "::C")).to be_empty
   end
 
-  # **And the surface is still open**, which is what stops this from
-  # becoming an assertion about what the class does *not* have.
-  it "leaves the Struct's surface open" do
-    expect(open_surfaces("Seed = Struct.new(:seed, :used)\n")).to include(["Seed", :instance])
+  # Every member written as a literal is every member there is. One that is
+  # not leaves the instance side open.
+  it "closes the instance side only when every member could be read" do
+    expect(open_surfaces("Seed = Struct.new(:seed, :used)\n")).not_to include(["Seed", :instance])
+    expect(open_surfaces("Seed = Struct.new(*NAMES)\n")).to include(["Seed", :instance])
   end
 end

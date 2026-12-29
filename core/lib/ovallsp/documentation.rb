@@ -66,7 +66,7 @@ module Ovallsp
         index -= 1
       end
 
-      body = collected.map { |line| strip_marker(line) }
+      body = without_rdoc_source(collected.map { |line| strip_marker(line) })
       # `#` on its own is a paragraph break inside a block, but a block
       # that is *only* those is not documentation.
       return nil if body.all? { |line| line.strip.empty? }
@@ -78,6 +78,13 @@ module Ovallsp
     # after the marker is a convention, not a guarantee, so only one is
     # removed -- taking more would eat the indentation that makes a code
     # example in a comment readable.
+    # RBS keeps, in an HTML comment, where in C the text was taken from; and
+    # RDoc's links lead nowhere from here.
+    def without_rdoc_source(lines)
+      text = lines.join("\n").gsub(/<!--.*?-->\n?/m, "")
+      text.gsub(/\[([^\]]+)\]\(rdoc-ref:[^)]*\)/m, '\1').split("\n", -1)
+    end
+
     def strip_marker(line)
       without_hash = line.sub(/\A#/, "")
       without_hash.start_with?(" ") ? without_hash[1..] : without_hash

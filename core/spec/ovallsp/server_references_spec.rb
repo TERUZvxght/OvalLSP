@@ -242,9 +242,32 @@ RSpec.describe "Ovallsp::Server textDocument/references (Task 014)" do
       original.call(*args, **kwargs)
     end
 
-    server.send(:ensure_reference_index_current)
+    server.instance_variable_get(:@reference_index).references(
+      Ovallsp::Index::SymbolId.new(kind: :instance_method, owner: "::Widget", name: "build", discriminator: nil)
+    )
 
     expect(passes).to be >= 2
+  end
+
+  it "reads only the files that write the name, or an alias of it" do
+    server = build_server("")
+    {
+      "file:///widget.rb" => "class Widget\n  def build\n  end\n  alias make build\nend\n",
+      "file:///alias.rb" => "Widget.new.make\n", "file:///other.rb" => "Widget.new.freeze\n"
+    }.each do |uri, text|
+      server.send(:reindex, server.instance_variable_get(:@document_store).open(uri: uri, text: text, version: 1, language_id: "ruby"))
+    end
+    read = []
+    allow(server.instance_variable_get(:@reference_resolver)).to receive(:resolve).and_wrap_original do |original, *args, **kwargs|
+      read << kwargs[:uri]
+      original.call(*args, **kwargs)
+    end
+    found = server.instance_variable_get(:@reference_index).references(
+      Ovallsp::Index::SymbolId.new(kind: :instance_method, owner: "::Widget", name: "build", discriminator: nil)
+    )
+
+    expect(found.map(&:uri)).to contain_exactly("file:///widget.rb", "file:///alias.rb")
+    expect(read).not_to include("file:///other.rb")
   end
 
   it "clears a URI's old reference contribution when rebuilding that URI fails" do
@@ -332,12 +355,12 @@ RSpec.describe "Ovallsp::Server textDocument/references (Task 014)" do
 
     it "still answers with the caret on the class's own name" do
       expect(references_at("file:///widget.rb", 0, 8)).to contain_exactly(
-        ["file:///user.rb", 0], ["file:///user.rb", 2], ["file:///widget.rb", 0]
+        ["file:///user.rb", 0], ["file:///user.rb", 2]
       )
     end
 
     # Decided deliberately, and recorded in the register entry: the
-    # `class` keyword loses its three answers, for the same reason the
+    # `class` keyword loses its two answers, for the same reason the
     # `def` keyword loses its two. Both are the caret sitting next to a
     # name rather than on it, both are refused by prepareRename already,
     # and a References that answered where Rename refuses is the

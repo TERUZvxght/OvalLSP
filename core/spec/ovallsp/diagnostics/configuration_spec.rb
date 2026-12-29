@@ -19,16 +19,24 @@ RSpec.describe Ovallsp::Diagnostics::Configuration do
     expect { config.severities.keys.first.replace("syntax-error") }.to raise_error(FrozenError)
   end
 
-  it "normalizes the approved checks without accepting aliases or escalations" do
+  it "accepts any severity for a check it knows, and nothing for one it does not" do
     config = described_class.new(severities: {
       "syntax-error" => "warning", "unknown-method" => "error", "argument-count" => "information",
       "argument-type" => "hint", "unassigned-ivar" => "none", "unknown-route-helper" => "warning",
       "unresolved-constant" => "hint", "future-check" => "warning"
     })
     expect(config.severities).to eq(
+      "unknown-method" => :error, "unresolved-constant" => :hint,
       "syntax-error" => :warning, "argument-count" => :information, "argument-type" => :hint,
       "unassigned-ivar" => :none, "unknown-route-helper" => :warning
     )
+  end
+
+  it "looks for a possibly-nil receiver only where asked to" do
+    expect(described_class.new.nil_checked?).to be(false)
+    expect(described_class.new(severities: { "possible-nil" => "hint" }).nil_checked?).to be(true)
+    expect(described_class.new(mode: :strict).nil_checked?).to be(true)
+    expect(described_class.new(mode: :strict, severities: { "possible-nil" => "none" }).nil_checked?).to be(false)
   end
 
   it "treats malformed maps and severity values as no override" do

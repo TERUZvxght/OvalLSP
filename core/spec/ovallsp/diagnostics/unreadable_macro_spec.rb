@@ -176,6 +176,17 @@ RSpec.describe "Ovallsp::Diagnostics::Engine and a macro it cannot read" do
     expect(unknown_methods(document)).to eq(["tpyo_class"])
   end
 
+  # What somebody mixes into `Object` is in every class's chain, just as
+  # `Object` is, and so is no more a reason to say nothing about them all.
+  it "still reports when a module mixed into Object is the one that cannot be read" do
+    index("module Extension\n  attr_atomic :thing\nend\nclass Object\n  include Extension\nend\n",
+          uri: "file:///core_ext.rb")
+    index("class Widget\n  def go; 1; end\nend\n", uri: "file:///widget.rb")
+    document = index("Widget.new.tpyo\n", uri: "file:///caller.rb")
+
+    expect(unknown_methods(document)).to eq(["tpyo"])
+  end
+
   # **The distinguishing pair.** One class ran a macro this parser cannot
   # read; the other did not. An implementation that declined about the
   # workspace rather than about the owner would silence both, and one

@@ -10,7 +10,8 @@ import {
 } from 'vscode-languageclient/node';
 import { resolveServerConfig, classifyServerSelection } from './serverConfig';
 import { resolveRuby, RubyResolution } from './rubyResolver';
-import { checkBundledCoreCompatibility, queryRubyConfigPaths, RubyConfigPaths } from './platformCompatibility';
+import { queryRubyConfigPaths } from './platformCompatibility';
+import { chooseServerRuby } from './serverRuby';
 import { decidePreStart } from './startupGate';
 import { decideEnabledTransition } from './enabledSetting';
 import { WATCHED_FILES_GLOB } from './watchedFiles';
@@ -73,6 +74,31 @@ class OvalLspLanguageClient extends LanguageClient {
     );
   }
 }
+
+/**
+ * An edit at the cursor pushes the cursor along with it, so the `end` Core
+ * writes at the end of a file would leave the cursor after it. This puts
+ * the cursor back on the line being written.
+ */
+const closeBlockBelowCursor: NonNullable<LanguageClientOptions['middleware']>['provideOnTypeFormattingEdits'] = async (
+  document, position, ch, options, token, next
+) => {
+  const edits = await next(document, position, ch, options, token);
+  if (edits?.some((edit) => edit.range.start.isEqual(position))) {
+    const applied = vscode.workspace.onDidChangeTextDocument((event) => {
+      if (event.document !== document) {
+        return;
+      }
+      applied.dispose();
+      const editor = vscode.window.activeTextEditor;
+      if (editor?.document === document) {
+        editor.selection = new vscode.Selection(position, position);
+      }
+    });
+    setTimeout(() => applied.dispose(), 1000);
+  }
+  return edits;
+};
 
 const clients = new Map<string, LanguageClient>();
 const watchers = new Map<string, vscode.FileSystemWatcher>();
@@ -267,7 +293,7 @@ function startClientForFolder(
   const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, WATCHED_FILES_GLOB));
   watchers.set(folder.uri.toString(), watcher);
 
-  const clientOptions: LanguageClientOptions = {
+  const clientOptions = {
     // Built in `clientPresentation.ts`, which imports no `vscode` and so
     // can be unit-tested -- including the "ERB by extension, not language
     // id" decision this used to state only in a comment here (024.17).
@@ -275,6 +301,7 @@ function startClientForFolder(
     workspaceFolder: folder,
     outputChannel,
     synchronize: { fileEvents: watcher },
+    middleware: { provideOnTypeFormattingEdits: closeBlockBelowCursor },
     // There's no standard LSP field for workspace trust, so it's passed
     // through here — the Core Server must not launch the Runtime Agent
     // (Rails/Bundler code execution) in an untrusted workspace
@@ -285,6 +312,7 @@ function startClientForFolder(
     // sending it now means a future Core-side check has real data to read
     // instead of needing every already-shipped Extension to add it later.
     initializationOptions: {
+      gemPaths: undefined as string[] | undefined,
       workspaceTrusted: vscode.workspace.isTrusted,
       diagnosticSeverities: currentDiagnosticSeverities(folder.uri),
       ovallspClient: {
@@ -292,7 +320,7 @@ function startClientForFolder(
         protocolVersion: CLIENT_PROTOCOL_VERSION
       }
     }
-  };
+  } satisfies LanguageClientOptions;
 
   const key = folder.uri.toString();
   const generation = lifecycle.beginStart(key);
@@ -376,8 +404,7 @@ function startClientForFolder(
   // that before refusing, on both the payload-mismatch path and the
   // version-query-failure path, so the refusal means the Core would fail
   // on `require`.
-  // Task 023.8: queried in parallel with the compatibility probe below,
-  // and only on darwin (this Preview's only target; Linux/Windows use
+  // Task 023.8: queried only on darwin (this Preview's only target; Linux/Windows use
   // their own different dynamic-linker environment variables and shim
   // implementations, out of scope for this fix). A query failure (Ruby
   // too old to know RbConfig, spawn error, ...) is not fatal here -- it
@@ -393,15 +420,19 @@ function startClientForFolder(
   // pinned version than this workspace folder's own, in a multi-root or
   // per-project-Ruby-version setup -- reproduced directly against this
   // machine's real rbenv shim.
-  const configPathsPromise: Promise<RubyConfigPaths | undefined> =
-    process.platform === 'darwin'
-      ? queryRubyConfigPaths(resolvedRubyCommand, folder.uri.fsPath).catch(() => undefined)
-      : Promise.resolve(undefined);
-
-  const startAttempt = Promise.all([
-    checkBundledCoreCompatibility(context.extensionPath, resolvedRubyCommand, undefined, folder.uri.fsPath),
-    configPathsPromise
-  ]).then(([compatibility, configPaths]) => {
+  const startAttempt = chooseServerRuby({
+    extensionRoot: context.extensionPath,
+    projectRuby: resolvedRubyCommand,
+    explicit: resolution === null,
+    cwd: folder.uri.fsPath,
+    home: process.env.HOME ?? process.env.USERPROFILE
+  }).then(async (ruby) => ({
+    ...ruby,
+    configPaths:
+      process.platform === 'darwin'
+        ? await queryRubyConfigPaths(ruby.command, folder.uri.fsPath).catch(() => undefined)
+        : undefined
+  })).then(({ command: serverRuby, compatibility, configPaths, gemPaths, note }) => {
       // `024.55`: this branch used to log, raise a notification, and fall
       // through to `client.start()` -- while four documents said the
       // extension "stops before sending any feature request" on exactly
@@ -435,6 +466,12 @@ function startClientForFolder(
       // paragraphs arriving at every launch on exactly the 3.3/4.0
       // population this release is for. One decider owns the
       // notification; the verdict split is 024.65 and is still open.
+
+      if (note) {
+        outputChannel.appendLine(note);
+      }
+      execTarget.command = serverRuby;
+      clientOptions.initializationOptions.gemPaths = gemPaths;
 
       if (configPaths) {
         // Spawn the real binary directly -- bypassing `resolvedRubyCommand`

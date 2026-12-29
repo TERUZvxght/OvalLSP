@@ -6,7 +6,43 @@ All notable changes to the OvalLSP VS Code extension are documented here.
 Each release leads with what changed; the reasoning, the measurements and
 the disproved approaches are kept below it under **Details**.
 
-## 0.4.1 — unreleased
+## 0.5.0 — reads your gems and templates, and answers while you type
+
+- Types come from one engine that reads each file once: flow-sensitive locals, narrowing (`if`, `case`/`in`, guards, `&.`), instance variables across methods, blocks, generics, structs, and methods without signatures inferred from their bodies and callers.
+- Installed gems are read from their sources, in the background and once per version, so their classes and methods complete, hover, jump and are checked — with or without a lockfile.
+- Unknown methods are reported on any receiver whose type is certain, including calls on `self` and misspelt locals; unresolved constants are reported once everything they could come from has been read.
+- Fewer false reports: opening 26 gems, Rails among them, as if each were the project (about 400,000 lines) brought up the ways Ruby adds to a class from elsewhere that the checks did not know, and each has its own example now.
+- `ovallsp.diagnostics.severities` can now raise a severity and switch on checks that are off, such as `possible-nil`.
+- Go to definition works on everything a name can be: locals and parameters, instance variables, constants, `super`, `&:symbol`, callback names, associations, `require` and `render` paths, and calls on any line of a chain.
+- Hover shows a declaration in Ruby with its documentation and a link; completion adds namespaces, keyword arguments, keywords, globals and what a class holds.
+- Models are known from `db/schema.rb` and the class bodies alone, so columns and associations complete and carry types before the application has booted, or when it never does.
+- Templates are read with what draws them: a partial's locals have the types its `render` calls give them, and a misspelt call on an instance variable is reported.
+- Completion lists every member, with a model's scopes and class methods on its queries, and instance variables from superclasses and concerns.
+- Where nothing says what a parameter or a variable is, completion, signature help and go to definition go by its name and by what is called on it: `order.` offers what an `Order` has. Failing that, a jump lists every method of that name. No report, rename or reference rests on such a guess.
+- Signature help names parameters as they are declared, follows the argument you are in, and works for calls without parentheses and for `new`.
+- Rename changes everything one name is written as: `attr_accessor` with its methods and instance variable, a method with its overrides, a keyword parameter with what its callers pass, `before_action :name`, `map(&:name)` and `alias`, a controller's instance variable in its templates, and an autoloaded class with its file. Where it will not, the editor says why; before, some of these were left behind and the program broke.
+- Find All References lists those places too, the uses of constants that hold values, and the declaration. It reads only the files that write the name: in Active Record's 400 files the first answer took 22 seconds and now takes about one.
+- Typing is answered sooner in large files: an edit inside one method keeps what is known of the others, and only what leaned on it is asked again. In a file of 6,000 lines a completion after an edit took 230 ms and takes about 60; the diagnostics of `net/http.rb` (2,600 lines) took 770 ms and take about 330.
+- Completion no longer waits for the diagnostics of the file, nor for hundreds of methods that call each other to be worked out again after each keystroke.
+- A line you are still typing (`if width.`) no longer costs the rest of its class: what follows keeps its class and its types.
+- An instance variable read by a method in another file has the type it is assigned; before, `def width = @width` answered that the type was partly unknown, and calls on it were not checked.
+- Quick fixes: replace a misspelt name with the closest one, define a missing method on a class or on `self`, and `Add require` for the whole standard library in any project that is not Rails. It is not offered for `Pathname` on Ruby 4.0, which needs none.
+- Signatures that gems ship in `sig/`, or that `rbs collection` installed, are used.
+- Controllers, jobs and mailers are checked against the running application, so what a gem adds to them is known.
+- Pressing Enter after `def`, `class`, `do` and the like adds the `end` (`editor.formatOnType`).
+- A project on a Ruby that cannot run the server, 3.3 and older included, is served by an installed Ruby 3.4 and has its own gems read.
+- Fixed: one file saved half-written anywhere under `app/` kept the Rails application from being read until it was restarted by hand. The rest of the application is read without that file, and an application that did not start is started again when the file that stopped it is saved.
+- A program that runs the analysis out of stack costs the one answer it was asked for, not the session.
+- Fixed: on Ruby 3.3 the server started and answered almost nothing, because the parser that Ruby ships is too old.
+- New: folding, expanding a selection by syntax, go to implementation, and the type hierarchy.
+
+### Details
+
+- The model types read from source never lead to an "unknown method" report by themselves; only the running application lists everything a model answers. A class's `enum`, `serialize` and `attribute` decide an attribute's type over its column, in both cases.
+- `enum` now declares the bang methods, the scopes and the listing method beside the predicates, with `prefix` and `suffix` applied.
+- A gem whose source cannot be read makes the checks decline for the classes it extends, not for every class.
+
+## 0.4.1 — less repeated work after an edit
 
 - Reuse parsed trees and receiver types across diagnostic checks. In a fixed warmed analysis fixture, whole-source Prism parses fell from four to two with identical findings.
 - Retain type-resolution and ancestor memos on body edits whose relevant inputs are unchanged, while preserving generation updates and invalidation for changed inputs.
@@ -18,7 +54,7 @@ the disproved approaches are kept below it under **Details**.
 
 These are partial performance and isolation improvements, not new capabilities. The review relayed a typing-run hover median of 54ms with 10/10 responses; that is a hover observation, not an edit-to-diagnostics p95, a before/after speedup, or a guarantee during background analysis. The measurement scope, independently reproduced parse counts, and remaining work are recorded in [task 065](../docs/design/tasks/065-0.4.1-what-this-release-is-for.md). The 300ms re-analysis target remains unverified. Cooperative cancellation and its starvation bound were not implemented; long foreground analyses still occupy dispatch, and hover can still wait behind a background pass. The six issues remain open for their residual work.
 
-## 0.4.0 — unreleased
+## 0.4.0 — severity settings, auto-require, and the parameter you are on
 
 - Highlight the active signature parameter, matching keyword arguments by name and keeping excess or ambiguous arguments unhighlighted.
 - Add `ovallsp.diagnostics.severities`: downgrade an enabled check or suppress it with `none`; keep safe defaults and refresh open and closed files when settings change.
@@ -29,7 +65,7 @@ These are partial performance and isolation improvements, not new capabilities. 
 
 This release adds no public diagnostics-mode or unresolved-constant opt-in. Diagnostic overrides cannot enable an inactive check or raise its severity. Auto-require uses a finite mapping, checks syntax and name conflicts, and emits a versioned edit without executing workspace Ruby or discovering gems. The current client discards CodeAction document versions during conversion; stale-edit protection is not claimed. See the capability and known-limitation documents for the supported scope. Findings moved to 1.0.0 are not fixes in this release.
 
-## 0.3.5 — unreleased
+## 0.3.5 — development tooling, and completion that looks each member up once
 
 - Add isolated test preparation and explicit Core test tiers, with lightweight Unit loading and verified parallel reports; preflight executes each example once.
 
@@ -37,7 +73,7 @@ This release adds no public diagnostics-mode or unresolved-constant opt-in. Diag
 
 ### Details
 
-Development tooling changes; release verification is still in progress.
+Development tooling changes, and one in the engine: completion reads a member's parameters where it reads its name.
 
 ## 0.3.4 — twenty-three defects, most of them found by review rather than by use
 

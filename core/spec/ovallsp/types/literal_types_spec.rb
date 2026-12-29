@@ -1,26 +1,17 @@
 # frozen_string_literal: true
 
-# The countermeasure, rather than a test of the table itself.
-#
-# Two evaluators read `LiteralTypes`: `LocalInferencer#eval_type` answers
-# what an expression is, for hover and completion; `MethodAnalyzer#eval_node`
-# answers what a method *returns*, for every caller of it. Twice now, a
-# literal has been added to one and not the other — first `Range` and
-# `Regexp`, then `Lambda`, `!`, `&&` and `||` — and each time the symptom
-# was the same expression typing correctly on one line and losing its type
-# as the last line of a method.
-#
-# This asserts both evaluators answer for every entry in the table, driven
-# from the table rather than from a list written out here, so adding a row
-# is what extends the check. A per-literal regression test would pin the
-# one case and leave the next omission to a reviewer, which is what
-# happened twice.
+# Every literal types the same on its own line and as the last line of a
+# method. The two are read by one evaluator now; there used to be two, and
+# a literal added to one and not the other typed correctly on one line and
+# lost its type on the next. Driven from the table, so a new row is
+# checked without anybody remembering to.
 RSpec.describe Ovallsp::Types::LiteralTypes do
   SOURCE_FOR_TYPE = {
     "Integer" => "1",
     "Float" => "1.5",
     "Rational" => "3r",
     "String" => '"s"',
+    "Complex" => "2i",
     "Symbol" => ":sym",
     "Range" => "(1..5)",
     "Regexp" => "/abc/",
@@ -54,16 +45,16 @@ RSpec.describe Ovallsp::Types::LiteralTypes do
     expect(described_class.table.values.map(&:to_s).uniq.sort).to eq(SOURCE_FOR_TYPE.keys.sort)
   end
 
-  SOURCE_FOR_TYPE.each do |type, source|
-    it "answers #{type} for `#{source}` as an expression and as a method's return type" do
+  SOURCE_FOR_TYPE.each do |name, source|
+    it "answers #{name} for `#{source}` as an expression and as a method's return type" do
+      type = name == "Range" ? "Range[Integer]" : name
+
       expect(expression_type(source)).to eq(type)
       expect(return_type(source)).to eq(type)
     end
   end
 
-  # Not in the table because both evaluators reach `CallNode` and the
-  # operator nodes before it, so both have to ask separately — which is
-  # exactly how they came to disagree.
+  # Operators rather than literals, so not in the table.
   {
     "a negation" => ["!true", "Boolean"],
     "an `||` default" => ['nil || "anonymous"', "String"],
@@ -75,7 +66,7 @@ RSpec.describe Ovallsp::Types::LiteralTypes do
     # Written as a plain union first, which claimed `"str" && 5` could be
     # a String.
     "an `&&` on an always-truthy left" => ["User.new && Company.new", "Company"],
-    "an `&&` on a left that might be nil" => ["Article.find_by(id: 1) && \"x\"", "String | nil"],
+    "an `&&` on a left that might be nil" => ["ENV[\"HOME\"] && \"x\"", "String | nil"],
     # A falsy `Boolean` is `false`, not `nil`. `true && false` was
     # answered `Boolean | nil` and `true && 5` `Integer | nil` -- neither
     # of which the expression can be.

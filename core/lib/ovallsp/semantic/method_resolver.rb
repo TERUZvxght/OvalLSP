@@ -62,6 +62,37 @@ module Ovallsp
         hierarchy_index.gem_index = gem_index unless gem_index.nil?
       end
 
+      attr_reader :hierarchy_index
+
+      # What a name is another name for. `overridden` is whether something
+      # nearer the receiver than where the alias was written has a method of
+      # that name too, which the alias does not mean.
+      AliasTarget = Data.define(:name, :rank, :overridden)
+
+      # What `name` was aliased from, somewhere in the receiver's ancestry.
+      def alias_target(receiver_type, name, singleton: false)
+        nominal = base_nominal(receiver_type)
+        nominal && chain_alias_target(@hierarchy_index.ancestors(nominal.name, singleton: singleton), name.to_s, singleton)
+      end
+
+      # A link nothing outside the workspace could have added methods to
+      # unseen -- `Object` and its own ancestors aside, which every class
+      # has and which would otherwise leave nothing to say about any.
+      def own_or_root?(entry, signatures)
+        %w[Object Kernel BasicObject].include?(Index::SymbolId.bare_name(entry.name)) ||
+          gem_index.knows?(entry.name) || !signatures.declared_elsewhere?(entry.name)
+      end
+
+      # What is known of the installed gems: `:none` read, `:loading`,
+      # `:partial` when some could not be found, `:complete`.
+      attr_writer :library_state
+
+      # Part of the project is an extension written in C, whose methods no
+      # Ruby file shows.
+      attr_accessor :compiled_workspace
+
+      def library_state = @library_state || :none
+
       def gem_index = @hierarchy_index.gem_index
 
       # The ancestor chain a lookup on this receiver walks, as
@@ -80,12 +111,18 @@ module Ovallsp
         nominal = base_nominal(receiver_type)
         return [] unless nominal
 
-        @hierarchy_index.ancestors(nominal.name, singleton: singleton).filter_map do |entry|
+        owners = @hierarchy_index.ancestors(nominal.name, singleton: singleton).filter_map do |entry|
           next unless entry.identified?
 
           [entry.name, entry.declaration_kind(singleton: singleton) == :singleton_method]
         end
+        # A module's own chain ends with it; whatever its methods run on is
+        # an object of some class.
+        singleton || !@hierarchy_index.module?(nominal.name) ? owners : (owners + EVERY_OBJECT).uniq
       end
+
+      EVERY_OBJECT = %w[Object Kernel BasicObject].map { |name| [name, false].freeze }.freeze
+      private_constant :EVERY_OBJECT
 
       # All candidates named `name` reachable from `receiver_type`, in
       # ancestor order, deduplicated by declaring symbol. For a Union
@@ -185,6 +222,9 @@ module Ovallsp
         # all: `PlainClass.nope_y` was reported and `PlainMod.nope_x` was
         # not, on a module whose `def self.` methods this engine knows
         # (`024.106`). Ruby raises `NoMethodError` for both.
+        if library_state == :loading && instance_entries.any? { |e| e.identified? && @workspace_index.library_type?(e.name) }
+          return :gems_not_read_yet
+        end
         return :ancestor_not_identified unless rooted_instance_chain?(type, instance_entries, singleton)
         # A singleton lookup depends on the instance chain too: `include`
         # puts a module there, and `included`/`extended` hooks are how a
@@ -192,6 +232,7 @@ module Ovallsp
         return :ancestor_not_identified if singleton && instance_entries.any? { |e| !e.identified? }
         return :ancestor_not_identified if entries.any? { |e| !e.identified? }
 
+        return :partly_compiled if compiled_workspace && entries.any? { |e| written_here?(e.name) }
         return :responds_at_call_time if entries.any? { |e| declares_method_missing?(e, singleton) }
         return :surface_open if entries.any? { |e| open_surface?(e, singleton) }
 
@@ -208,6 +249,9 @@ module Ovallsp
         # learning this -- `include Singleton` reported `.instance`
         # missing, `include Sidekiq::Worker` reported `sidekiq_options`.
         return :ancestor_not_declared_anywhere if singleton && !instance_entries.all? { |e| accounted_for?(e, signatures) }
+        return :gems_not_accounted_for unless library_state == :complete ||
+                                              instance_entries.all? { |e| own_or_root?(e, signatures) } ||
+                                              (library_state == :none && !signatures.declared_elsewhere?(type.name))
 
         nil
       end
@@ -276,7 +320,11 @@ module Ovallsp
       # buys no true report for 41 false ones is not a rule to refine.
       # `024.106`'s second half is open again and records what a real
       # completeness proof for a module would have to be.
-      def rooted_instance_chain?(type, instance_entries, _singleton)
+      def rooted_instance_chain?(type, instance_entries, singleton)
+        # A module's own chain ends at itself, and what may be called on
+        # the module object is what `Module` has.
+        return true if singleton && @hierarchy_index.module?(type.name)
+
         # `#identified?` first: an edge nobody resolved is certainly not
         # `::BasicObject`, and asking it for a name now raises rather
         # than answering `nil`. This reader was the third one holding
@@ -356,6 +404,12 @@ module Ovallsp
         @workspace_index.open_surface?(entry.name, singleton: entry.origin == :extend ? false : singleton)
       end
 
+      # Whether an ancestor's own source leaves open what it answers.
+      def unreadable?(entry, singleton)
+        !entry.identified? || declares_method_missing?(entry, singleton) || open_surface?(entry, singleton)
+      end
+      public :unreadable?
+
       # **Which side of a link this chain actually reaches**, asked in one
       # place because three review rounds in a row found one of its two
       # readers hand-rolling it and getting it wrong. `extend M` puts M's
@@ -388,17 +442,20 @@ module Ovallsp
       # Every distinct method name starting with `prefix` reachable from
       # `receiver_type`, across its full ancestor chain, respecting
       # visibility. Conditional (Union, not-on-every-member) names sort
-      # after unconditional ones.
-      def complete(receiver_type:, prefix:, context: {}, limit: 50)
+      # after unconditional ones. All of them: a list cut short is one the
+      # editor filters as if it were whole.
+      def complete(receiver_type:, prefix:, context: {})
         receiver_type, context = normalize_class_receiver(receiver_type, context)
         types = nominal_members(receiver_type)
         return [] if types.empty?
 
         per_type_names = types.map { |type| names_for_type(type, prefix, context) }
-        merge_names(per_type_names).first(limit)
+        merge_names(per_type_names)
       end
 
       private
+
+      def written_here?(name) = !@workspace_index.type_kind(name).nil? && !@workspace_index.library_type?(name)
 
       # `ClassOf[X]` is this engine's representation of the class object
       # itself -- what a bare constant evaluates to, and what `self` is
@@ -447,8 +504,17 @@ module Ovallsp
 
       def base_nominal(type) = Types.base_nominal(type)
 
+      # Asked for the same few hundred names again and again while a class
+      # is being read, so kept until an index changes.
       def candidates_for_type(nominal, method_name, context)
         singleton = context[:singleton] == true
+        now = [@workspace_index.generation, @hierarchy_index.generation, gem_index]
+        held = @candidates
+        held = @candidates = [now, {}] unless held && held.first == now
+        held.last[[nominal.name, method_name, singleton]] ||= find_candidates(nominal, method_name, singleton).freeze
+      end
+
+      def find_candidates(nominal, method_name, singleton)
         entries = @hierarchy_index.ancestors(nominal.name, singleton: singleton)
 
         found = entries.each_with_index.filter_map do |entry, rank|
@@ -469,11 +535,13 @@ module Ovallsp
         target = chain_alias_target(entries, method_name, singleton)
         return [] unless target
 
-        entries.each_with_index.filter_map { |entry, rank| build_candidate(entry, target, singleton, rank) }
+        entries.each_with_index.drop(target.rank).filter_map do |entry, rank|
+          build_candidate(entry, target.name, singleton, rank, followed: true)
+        end
       end
 
-
-      def build_candidate(entry, method_name, singleton, rank)
+      # `followed` where the name is what its aliases already led to.
+      def build_candidate(entry, method_name, singleton, rank, followed: false)
         # A nameless entry is what `HierarchyIndex` records for a parent it
         # cannot identify -- `class Foo < <expression>`, or a name that
         # only resolves by substituting a different class. It names no
@@ -487,7 +555,7 @@ module Ovallsp
         return nil unless entry.identified?
 
         kind = symbol_kind_for(entry, singleton)
-        resolved_name = resolve_alias(entry.name, method_name, kind)
+        resolved_name = followed ? method_name : resolve_alias(entry.name, method_name, kind)
         symbol_id = Index::SymbolId.new(kind: kind, owner: entry.name, name: resolved_name, discriminator: nil)
         decls = @workspace_index.declarations_with_uri(symbol_id)
         return gem_candidate(entry, resolved_name, symbol_id, rank) if decls.empty?
@@ -553,22 +621,51 @@ module Ovallsp
       # and both copies were wrong for the tail.
       def symbol_kind_for(entry, singleton) = entry.declaration_kind(singleton: singleton)
 
-      # The name the nearest ancestor's alias points at, or nil where no
-      # ancestor aliases this name. Nearest wins because Ruby binds an
-      # alias at the point it is written, so a subclass's alias shadows
-      # one further up.
+      # The method an alias is another name for, or nil where no ancestor
+      # aliases this name. Nearest wins because Ruby binds an alias at the
+      # point it is written, so a subclass's alias shadows one further up --
+      # and for the same reason what it names is looked for from there on:
+      # `alias_method :parse_context, :options` under a parent that has
+      # `alias_method :options, :parse_context` is the parent's
+      # `parse_context`, not its own.
       #
-      # A self-alias is refused rather than followed: it would make the
-      # second pass identical to the first.
+      # And `alias_method :plainly, :weigh` before `alias_method :weigh,
+      # :or_nil` is what `weigh` was until then.
+      #
+      # Nil too where the names only lead back to each other. An alias of
+      # the name itself is passed over: it says nothing.
       def chain_alias_target(entries, method_name, singleton)
-        entries.each do |entry|
-          next unless entry.identified?
+        name = method_name
+        rank = 0
+        followed = Set.new
+        fact = nil
+        while (found = nearest_alias(entries, name, singleton, rank, before: fact))
+          fact, at = found
+          break if !followed.empty? && (rank..at).any? { |index| declares?(entries[index], name, singleton) }
+          return nil unless followed.add?([name, at])
 
-          fact = @hierarchy_index.aliases(entry.name)
-                                 .find { |f| f.new_name == method_name && f.singleton == singleton }
-          return fact.old_name if fact && fact.old_name != method_name
+          name = fact.old_name
+          rank = at
+        end
+        return nil if followed.empty?
+
+        nearer = entries.first(rank)
+        AliasTarget.new(name: name, rank: rank, overridden: nearer.any? { |entry| declares?(entry, name, singleton) })
+      end
+
+      def nearest_alias(entries, name, singleton, from, before: nil)
+        (from...entries.size).each do |rank|
+          next unless entries[rank].identified?
+
+          fact = @hierarchy_index.aliases(entries[rank].name).take_while { |f| !f.equal?(before) }
+                                 .find { |f| f.new_name == name && f.singleton == singleton && f.old_name != name }
+          return [fact, rank] if fact
         end
         nil
+      end
+
+      def declares?(entry, name, singleton)
+        entry.identified? && !declared_method(entry.name, symbol_kind_for(entry, singleton), name).nil?
       end
 
       # A single level of `alias`/`alias_method` indirection: if `owner`
@@ -600,13 +697,13 @@ module Ovallsp
       KEYWORD_PARAMETER_KINDS = %i[keyword keyword_optional].freeze
 
       def extract_parameters(declaration)
-        return [] unless declaration
+        return nil unless declaration
 
-        Array(declaration.parameters).filter_map do |parameter|
-          next unless OFFERABLE_PARAMETER_KINDS.include?(parameter.kind)
+        named, others = Array(declaration.parameters).partition { |parameter| OFFERABLE_PARAMETER_KINDS.include?(parameter.kind) }
+        # `*args` alone: it takes something, and nothing says what.
+        return :unknown_arity if named.empty? && others.any? { |parameter| parameter.kind != :block }
 
-          [parameter.name, KEYWORD_PARAMETER_KINDS.include?(parameter.kind)]
-        end
+        named.map { |parameter| [parameter.name, KEYWORD_PARAMETER_KINDS.include?(parameter.kind)] }
       end
 
       def names_for_type(nominal, prefix, context)
@@ -617,6 +714,7 @@ module Ovallsp
         seen = {}
         entries.each do |entry|
           next unless entry.identified?
+          next if context[:workspace_only] && @workspace_index.library_type?(entry.name)
 
           kind = symbol_kind_for(entry, singleton)
           method_names_for_owner(entry.name, kind).each do |name|
@@ -704,25 +802,19 @@ module Ovallsp
 
       def merge_names(per_type_names)
         total = per_type_names.size
+        counts = Hash.new(0)
         by_name = {}
         per_type_names.each do |list|
           list.each do |item|
             name = item.respond_to?(:name) ? item.name : (item.is_a?(Hash) ? item[:name] : item)
             params = item.respond_to?(:parameters) ? item.parameters : (item.is_a?(Hash) ? item[:parameters] : [])
-            by_name[name] ||= { name: name, parameters: params || [] }
+            counts[name] += 1
+            by_name[name] ||= { name: name, parameters: params }
           end
         end
 
-        by_name.keys.map do |name|
-          info = by_name[name]
-          count = per_type_names.count do |list|
-            list.any? { |item| (item.respond_to?(:name) ? item.name : (item.is_a?(Hash) ? item[:name] : item)) == name }
-          end
-          {
-            name: name,
-            conditional: count < total,
-            parameters: info[:parameters]
-          }
+        by_name.map do |name, info|
+          { name: name, conditional: counts[name] < total, parameters: info[:parameters] }
         end.sort_by { |result| [result[:conditional] ? 1 : 0, result[:name]] }
       end
     end

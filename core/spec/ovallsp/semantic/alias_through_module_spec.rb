@@ -67,6 +67,15 @@ RSpec.describe "Ovallsp::Semantic::MethodResolver and an alias to an included mo
     expect(unknown_names(THROUGH_MODULE)).not_to include("safe_escape")
   end
 
+  it "resolves such an alias to the module's method" do
+    stack = build_analysis_stack
+    document = Ovallsp::TextDocument.new(uri: "file:///alias_probe.rb", text: THROUGH_MODULE, version: 1, language_id: "ruby")
+    stack.replace_file(Ovallsp::ParserService.new.summarize(document))
+    found = stack.method_resolver.resolve(receiver_type: Ovallsp::Types::Nominal.new(name: "Page"), name: "safe_escape")
+
+    expect(found.map { |candidate| candidate.symbol_id.owner }).to eq(["::Escaping"])
+  end
+
   # **The control, in the same fixture.** Without it the example passes
   # by the check being switched off for this receiver, which is exactly
   # what the fix must not do.

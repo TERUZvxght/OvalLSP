@@ -142,31 +142,6 @@ RSpec.describe "Ovallsp::LocalInferencer constant and value receiver ladders" do
     expect(type_of("k = Zoo\nt = k.count_of(1)\nt\n", 2)).to eq("Float")
   end
 
-  # The countermeasure itself, pinned.
-  #
-  # Every example above tests an *answer*, and none of them can see this:
-  # restore `env:` to defaulting to nil and they all still pass, because
-  # the call site now passes it either way. What the default cost was the
-  # ability to omit it silently, so what has to be pinned is that
-  # omitting it is no longer possible — the one statement that fails if
-  # somebody makes the keyword optional again.
-  #
-  # This is the difference between pinning the fix and pinning the reason
-  # the defect could exist. A regression test does the first; only this
-  # does the second.
-  # The inferencer comes from `build_analysis_stack`, not from a
-  # constructor written here: `spec/meta/analysis_stack_spec.rb` requires
-  # it, because a harness that assembles its own stack is a harness that
-  # can differ from the server's, and two findings were once measured
-  # against one that did. This example asks about a keyword rather than
-  # an answer, so it would have been the easiest place to forget that.
-  it "refuses a signature lookup that does not say what environment to read arguments in" do
-    call = Prism.parse("Zoo.pick(1)").value.statements.body.first
-
-    expect { stack.local_inferencer.send(:resolve_signature_call, Ovallsp::Types::Nominal.new(name: "Zoo"), call) }
-      .to raise_error(ArgumentError, /env/)
-  end
-
   # Control: the fix is about which overload is chosen, not about whether
   # the signature environment is consulted at all. An undeclared method
   # on the same receiver must still answer nothing, by both spellings.

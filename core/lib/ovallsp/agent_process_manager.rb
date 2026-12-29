@@ -79,6 +79,7 @@ module Ovallsp
     # ever makes :static_only reachable *without* teardown having run --
     # round 15 fixed the last such path, a raising `Process.spawn` -- would
     # break that argument, not merely leak descriptors.
+    PRINTED_LINES = 400
     EXIT_REGISTRY_MUTEX = Mutex.new
     @exit_registry = ObjectSpace::WeakMap.new
     @exit_hook_installed = false
@@ -136,6 +137,7 @@ module Ovallsp
       @on_unavailable = on_unavailable
       @status = :not_started
       @inbox = Queue.new
+      @printed = [].freeze
       @next_id = 0
       @pid = nil
       @hello_result = nil
@@ -155,6 +157,10 @@ module Ovallsp
     def ready?
       @status == :ready
     end
+
+    # Whether the last of what the application printed mentions `text`:
+    # one that would not start names the file that stopped it.
+    def printed?(text) = @printed.any? { |line| line.include?(text) }
 
     # Spawns the Agent and blocks for up to `hello_timeout` seconds waiting
     # for agent/hello to succeed. Returns the resulting status; never
@@ -619,7 +625,10 @@ module Ovallsp
     end
 
     def log_stderr
-      @stderr_read.each_line { |line| @logger.info("[agent pid=#{@pid}] #{line.chomp}") }
+      @stderr_read.each_line do |line|
+        @printed = [*@printed.last(PRINTED_LINES - 1), line]
+        @logger.info("[agent pid=#{@pid}] #{line.chomp}")
+      end
     rescue IOError, Errno::EBADF
       nil
     end

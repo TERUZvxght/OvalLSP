@@ -278,13 +278,13 @@ RSpec.describe "Ovallsp::Server completion from a bare prefix (0.2.0)" do
     expect(result[:isIncomplete]).to be(false)
   end
 
-  it "offers nothing for an empty prefix, rather than the whole workspace" do
+  it "offers the surrounding code's own names for an empty prefix, rather than the whole workspace" do
     result = complete(<<~RUBY)
       article = Article.new
       HERE
     RUBY
 
-    expect(result[:items]).to be_empty
+    expect(result[:items].map { |item| item[:label] }).to eq(["article"])
   end
 
   # Completion after a dot is a different question with a different

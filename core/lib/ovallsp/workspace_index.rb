@@ -2,6 +2,7 @@
 
 require "set"
 require_relative "index/symbol_id"
+require_relative "library/bodies"
 
 module Ovallsp
   # Workspace-wide aggregation of FileSummary declarations, keyed by
@@ -14,6 +15,12 @@ module Ovallsp
   class WorkspaceIndex
     def initialize
       @mutex = Mutex.new
+      # The files that belong to installed gems. They are declared like the
+      # workspace's own, and answer every question that names them; what
+      # they do not do is stand in for a name nobody wrote in full, or fill
+      # a list of the workspace's symbols.
+      @library_uris = Set.new
+      @library_bodies = Library::Bodies.new
       @summaries = {}
       # Never a default-proc Hash: a default proc that inserts on read
       # (the previous `Hash.new { |h, k| h[k] = [] }`) means a mere
@@ -91,7 +98,7 @@ module Ovallsp
     def replace_file(summary)
       @mutex.synchronize do
         existing = @summaries[summary.uri]
-        if existing && existing.content_hash == summary.content_hash
+        if existing && existing.source != :library && existing.content_hash == summary.content_hash
           # Identical content is a genuine no-op ONLY when the source
           # agrees too. A disk-sourced entry whose content happens to
           # match an incoming *buffer*-sourced summary (the ordinary case
@@ -127,7 +134,10 @@ module Ovallsp
         # memo freshness and publish ordering are separate contracts.
         types_unchanged = !existing.nil? &&
                           type_declaration_ids(existing) == type_declaration_ids(summary)
+        # A gem's file stays a gem's while somebody has it open.
+        library = summary.source == :library || @library_uris.include?(summary.uri)
         remove_file_locked(summary.uri)
+        @library_uris << summary.uri if library
         @summaries[summary.uri] = summary
         touched = []
         summary.declarations.each do |decl|
@@ -224,6 +234,33 @@ module Ovallsp
       @mutex.synchronize { @summaries[uri] }
     end
 
+    def own_summaries = @mutex.synchronize { @summaries.reject { |uri, _| @library_uris.include?(uri) }.values }
+
+    def library?(uri) = @mutex.synchronize { @library_uris.include?(uri) }
+
+    # The classes the workspace itself declares or reopens.
+    def own_class_names
+      summaries = @mutex.synchronize { @summaries.reject { |uri, _| @library_uris.include?(uri) }.values }
+      summaries.flat_map(&:declarations).filter_map { |found| found.symbol_id.name if found.symbol_id.kind == :class }.uniq
+    end
+
+    # Whether any gem declares, or reopens, this class.
+    def library_type?(name)
+      @mutex.synchronize do
+        type_candidates_locked("::#{Index::SymbolId.bare_name(name.to_s)}").first.any? do |symbol_id|
+          @by_symbol.fetch(symbol_id, []).any? { |uri, _| @library_uris.include?(uri) }
+        end
+      end
+    end
+
+    # What a method's body says. A gem's is read from its file now.
+    def body_source(uri, declaration)
+      return declaration.body_source if declaration.body_source
+      return nil unless library?(uri)
+
+      @library_bodies.fetch(uri, declaration)
+    end
+
     def uris_by_source(source)
       @mutex.synchronize do
         @summaries.filter_map { |uri, summary| uri if summary.source == source }
@@ -242,12 +279,30 @@ module Ovallsp
       @mutex.synchronize do
         results = []
         matching = ordered_symbol_ids(name, matching: lambda { |sid|
-          %i[class module constant].include?(sid.kind) && simple_name(sid) == name
+          %i[class module constant].include?(sid.kind) && simple_name(sid) == name && own_locked?(sid)
         })
         matching.each do |symbol_id|
           @by_symbol.fetch(symbol_id, []).each { |(uri, decl)| results << { uri: uri, range: decl.location } }
         end
         results
+      end
+    end
+
+    # The full names of every class and module written `simple`, the
+    # workspace's own first.
+    def class_names(simple)
+      @mutex.synchronize do
+        ordered_symbol_ids(simple, matching: ->(sid) { %i[class module].include?(sid.kind) && simple_name(sid) == simple })
+          .map { |sid| Index::SymbolId.bare_name(sid.name) }.uniq
+      end
+    end
+
+    # Where instance methods of this name are written, whoever has them.
+    def instance_methods_named(name)
+      @mutex.synchronize do
+        ordered_symbol_ids(name, matching: ->(sid) { sid.kind == :instance_method && sid.name.to_s == name }).flat_map do |sid|
+          @by_symbol.fetch(sid, []).map { |(uri, declaration)| { uri: uri, range: declaration.location } }
+        end.uniq
       end
     end
 
@@ -329,28 +384,11 @@ module Ovallsp
       @mutex.synchronize { resolve_type_symbol_locked(name)&.name }
     end
 
-    # **The identity, not a projection of it.** `#resolve_type_name` and
-    # `#type_kind` each answer with one field of the SymbolId this finds,
-    # and a caller that wants the whole thing asks here instead of asking
-    # twice and inventing the fields neither returns. There is no owner
-    # to invent: a class written inside a `module` body is declared under
-    # that module, and the `nil` a rebuilt id had to supply for it named
-    # nothing the index holds -- so `#declarations_with_uri` answered
-    # zero, and prepareRename, which has only declarations to go on until
-    # something has rebuilt the reference index, refused the class while
-    # offering the compact spelling of the same thing (`024.244`).
-    #
-    # `nesting` is asked first, for the reason `#nested_type_name` gives:
-    # a bare name written inside a namespace means that namespace's
-    # class, and `#resolve_type_symbol_locked` behind it is a
-    # workspace-wide pick that cannot know that. Without it, handing back
-    # a *declared* id turned an already wrong answer into a confidently
-    # wrong one -- renaming one of two same-named classes in different
-    # namespaces rewrote both `class` lines. Empty nesting (a use written
-    # at the top level, a rooted name) skips straight to the pick,
-    # exactly as before.
-    def resolve_type_symbol(name, nesting: [])
-      @mutex.synchronize { nested_type_symbol_locked(name, nesting) || resolve_type_symbol_locked(name) }
+    # The declared identity of a type, its owner included: a class written
+    # inside `module Api` is declared under `::Api`, and one written
+    # `class Api::Widget` under nothing.
+    def resolve_type_symbol(name)
+      @mutex.synchronize { resolve_type_symbol_locked(name) }
     end
 
     # The name `nesting` makes this bare name mean, or **nil when the
@@ -363,7 +401,7 @@ module Ovallsp
     # replaced was the one RBS could still answer for. Measured; the fix
     # for `024.103` shipped with this distinction and not without it.
     #
-    # Both readers go through `#nested_type_symbol_locked`, and it through
+    # It goes through `#nested_type_symbol_locked`, and that through
     # `#nesting_match`, so the lookup rule itself is in one place. (This
     # sentence named `#nesting_match` directly while this method inlined
     # the walk; the helper is the layer both readers now share.)
@@ -403,7 +441,7 @@ module Ovallsp
       return false if bare.include?("::")
 
       @mutex.synchronize do
-        candidates, = type_candidates_locked(name)
+        candidates, = guessable_candidates_locked(name)
         candidates.map(&:name).uniq.length > 1
       end
     end
@@ -476,7 +514,7 @@ module Ovallsp
     # 024.19 is this, reaching the argument-type check.
     def guessed_type_name?(name)
       @mutex.synchronize do
-        candidates, qualified = type_candidates_locked(name)
+        candidates, qualified = guessable_candidates_locked(name)
         # Nothing matched, so nothing was substituted: `resolve_type_name`
         # answers nil and every caller keeps the name as written. Calling
         # that a guess silenced 2,517 `unknown-method` reports over the
@@ -582,6 +620,26 @@ module Ovallsp
     # 3.0ms for `wi`/`wid`/`widg`, 2.6ms against 1.4ms for a prefix that
     # narrows. This runs on the request path, per keystroke, holding the
     # lock every hover and every diagnostic needs.
+    # The constants written directly in `owner` (nil for the top level)
+    # whose name starts with `prefix`, as [name, kind].
+    def constants_under(owner, prefix)
+      needle = prefix.to_s.downcase
+      @mutex.synchronize do
+        @by_simple_name.flat_map do |name, symbol_ids|
+          next [] unless name.start_with?(needle)
+
+          symbol_ids.filter_map do |symbol|
+            case symbol.kind
+            when :constant then [symbol.name.to_s, :constant] if symbol.owner == owner
+            when :class, :module
+              holder, _, simple = symbol.name.to_s.rpartition("::")
+              [simple, symbol.kind] if holder == owner.to_s
+            end
+          end
+        end.uniq
+      end
+    end
+
     def prefix_search(prefix, limit:, kinds:)
       needle = prefix.to_s.downcase
       @mutex.synchronize do
@@ -589,7 +647,7 @@ module Ovallsp
         @by_simple_name.each do |name, symbol_ids|
           next unless name.start_with?(needle)
 
-          symbol_ids.each { |sid| matches << sid if kinds.include?(sid.kind) }
+          symbol_ids.each { |sid| matches << sid if kinds.include?(sid.kind) && own_locked?(sid) }
         end
         matches.min_by(limit) do |sid|
           [simple_name(sid).downcase == needle ? 0 : 1, sid.name.to_s, sid.kind.to_s, sid.owner.to_s]
@@ -668,6 +726,8 @@ module Ovallsp
           next unless simple.include?(needle)
 
           symbol_ids.each do |symbol_id|
+            next unless own_locked?(symbol_id)
+
             @by_symbol.fetch(symbol_id, []).each do |(uri, decl)|
               matches << { symbol_id: symbol_id, uri: uri, location: decl.location, simple: simple }
             end
@@ -715,7 +775,8 @@ module Ovallsp
     # #replace_file call happens to arrive second).
     def stale?(existing, incoming)
       return false unless existing
-      return true if existing.source == :buffer && incoming.source == :disk # disk never beats an open buffer
+      return true if existing.source == :buffer && incoming.source != :buffer # disk never beats an open buffer
+      return false if existing.source == :library || incoming.source == :library
       return false if existing.source == :disk && incoming.source == :buffer # a buffer always promotes over disk
 
       if incoming.source == :buffer
@@ -742,6 +803,8 @@ module Ovallsp
     def remove_file_locked(uri)
       summary = @summaries.delete(uri)
       return false unless summary
+
+      @library_uris.delete(uri)
 
       summary.module_function_names.each do |key|
         @module_function_names[key] -= 1
@@ -811,6 +874,21 @@ module Ovallsp
         %i[class module].include?(sid.kind) && simple_name(sid) == simple
       })
       [candidates, Index::SymbolId.qualify_owner(raw)]
+    end
+
+    # Those a name may stand for without saying so in full. A gem's class
+    # is only ever itself: there are thousands of them, and nobody writing
+    # `Node` means whichever gem has one.
+    def guessable_candidates_locked(name)
+      candidates, qualified = type_candidates_locked(name)
+      [candidates.select { |sid| sid.name == qualified || own_locked?(sid) }, qualified]
+    end
+
+    # Whether the workspace itself declares this, whatever gems do. Its own
+    # declarations sort first.
+    def own_locked?(symbol_id)
+      uri, = @by_symbol.fetch(symbol_id, []).first
+      !uri.nil? && !@library_uris.include?(uri)
     end
 
     # The singleton SymbolIds an owner has only through a
@@ -892,7 +970,7 @@ module Ovallsp
     end
 
     def resolve_type_symbol_uncached(name)
-      candidates, qualified = type_candidates_locked(name)
+      candidates, qualified = guessable_candidates_locked(name)
       return nil if candidates.empty?
 
       raw = name.to_s
@@ -970,7 +1048,7 @@ module Ovallsp
     # eight entries up.
     def entry_order(entry)
       uri, decl = entry
-      [uri, decl.location[:start][:line], decl.location[:start][:character]]
+      [@library_uris.include?(uri) ? 1 : 0, uri, decl.location[:start][:line], decl.location[:start][:character]]
     end
 
     # One of three queries that read `@by_simple_name` -- `#prefix_search`
