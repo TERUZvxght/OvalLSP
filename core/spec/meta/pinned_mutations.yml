@@ -1550,6 +1550,20 @@
   spec: "spec/meta/test_runner_spec.rb"
   example: "test runner reclaims a crashed worker's cache even when at_exit cannot run"
 
+- why: "What must run by itself waits for everything else, and then runs one at a time."
+  file: "scripts/test_runner.rb"
+  from: ".partition { |group, _| group.fetch(\"parallel\") }.zip([workers, 1])"
+  to: ".partition { true }.zip([workers, 1])"
+  spec: "spec/meta/test_runner_spec.rb"
+  example: "gives a worker its next files as soon as it is free, and what is serial an empty machine"
+
+- why: "A name that selects several examples is refused as one that selects none is."
+  file: "scripts/check_pinned_mutations.rb"
+  from: "    if selected != 1\n"
+  to: "    if selected.zero?\n"
+  spec: "spec/meta/pinned_mutations_spec.rb"
+  example: "refuses an entry whose example is missing, or is one of several"
+
 - why: "Recorded cost balances files without selecting fewer examples."
   file: "scripts/test_runner.rb"
   from: "buckets.min_by { |files| [files.sum { |file| costs[file] }, files.length] }"

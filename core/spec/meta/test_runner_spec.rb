@@ -179,6 +179,36 @@ RSpec.describe "test runner" do
     expect(groups.map { |group| group.fetch("files") }).to eq([["a"], %w[b c d]])
   end
 
+  # Three files and two workers: whoever finishes takes the next, and what
+  # must run by itself starts when nothing else is left.
+  it "gives a worker its next files as soon as it is free, and what is serial an empty machine" do
+    log = File.join(root, "core/tmp/log")
+    FileUtils.mkdir_p(File.dirname(log))
+    timed = lambda do |name, seconds|
+      File.write(File.join(root, "core/spec/#{name}_spec.rb"), <<~RUBY)
+        RSpec.describe("#{name}") { it("runs") { note = ->(what) { File.write(#{log.inspect}, what + "\\n", mode: "a") }
+          note.("+#{name}"); sleep #{seconds}; note.("-#{name}") } }
+      RUBY
+    end
+    { "a" => 2, "b" => 0.1, "c" => 0.1, "d" => 0 }.each { |name, seconds| timed.call(name, seconds) }
+    File.write(File.join(root, "core/spec/tiers.json"), JSON.generate(%w[a b c d].to_h do |name|
+      ["spec/#{name}_spec.rb", { "tier" => "integration", "resources" => [], "parallel" => name != "d" }]
+    end))
+
+    report = runner.run(tier: "full", workers: 2, seed: 3501)
+
+    order = File.read(log).split
+    expect(order.index("-a")).to be > order.index("-c")
+    expect(order.last(2)).to eq(%w[+d -d])
+    expect(runner.verify(report)).to eq([])
+  end
+
+  it "says how far it has come" do
+    said = []
+    TestRunner::Runner.new(root: root, progress: ->(message) { said << message }).run(tier: "full", workers: 2, seed: 3501)
+    expect(said).to eq(["0 of 2", "1 of 2", "2 of 2"])
+  end
+
   it "never publishes home paths or credentials from child failure output" do
     File.write(File.join(root, "core/spec/a_spec.rb"), <<~'RUBY')
       RSpec.describe "private failure" do
@@ -346,6 +376,22 @@ RSpec.describe "preflight full suite wiring" do
     expect(commands.count { |command| command.include?("scripts/test_runner.rb") && command.include?("run") }).to eq(1)
     expect(commands.flatten).not_to include("spec/integration/real_rails_spec.rb", "spec/e2e/capabilities_spec.rb")
     expect(commands).to include(%w[ruby scripts/test_runner.rb verify --report core/tmp/tests/full.json])
+  end
+
+  it "shows how far the suite has come beside the check's name" do
+    check = Preflight::Check.new(name: "a suite", why: "", dir: Dir.pwd,
+                                 command: ["sh", "-c", "echo 'test-runner: 1 of 2' >&2; echo other; echo 'test-runner: 2 of 2' >&2; exit 3"])
+
+    result = nil
+    expect { result = Preflight.run_check(check) }.to output("1/2 2/2 ").to_stdout
+    expect(result.first(2)).to eq(["exited 3", "test-runner: 1 of 2\nother\ntest-runner: 2 of 2\n"])
+  end
+
+  it "runs as many workers as the machine has processors for" do
+    suite = Preflight::CHECKS.map(&:command).find { |command| command.include?("run") && command.include?("scripts/test_runner.rb") }
+    expect(suite).not_to include("--workers")
+    allow(Etc).to receive(:nprocessors).and_return(6, 1, 64)
+    expect(Array.new(3) { TestRunner.default_workers }).to eq([6, 1, 8])
   end
 
   it "prepares the CI fixture and validates its manifest before the existing full run" do

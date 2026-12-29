@@ -72,6 +72,24 @@ RSpec.describe "Extension capabilities", :e2e do
     yield @client.open(path, text: source), path
   end
 
+  # What is reported about `source` besides a mistake planted beside it.
+  #
+  # An example about silence used to wait out a fixed time and see nothing,
+  # which a check that never ran passes too. The planted mistake arrives in
+  # the same publication as everything else about the file.
+  def planted = "no_such_method_was_planted"
+
+  def reported_beside_a_mistake(relative_path, source, mistake: "\nclass Planted\n  def go = 1.#{planted}\nend\n")
+    @client.wait_for_gem_index
+    with_file(relative_path, source + mistake) do |uri|
+      @client.wait_for_diagnostic(uri, planted)
+      found = @client.diagnostic_messages(uri)
+      about_it = "Integer has no method named `#{planted}`"
+      expect(found).to include(about_it)
+      return (found - [about_it]).join(" ")
+    end
+  end
+
   # Applies a WorkspaceEdit's text edits to `source` and returns the
   # result, so an example can assert about the file the user would be
   # left holding rather than about the edit's shape. Applied last-first
@@ -1354,17 +1372,13 @@ end
 
       expect(@client.wait_for_gem_index).to be > 100
 
-      with_file("app/models/rel_diag.rb", source) do |uri|
-        messages = @client.diagnostic_messages(uri).join(" ")
-
-        # **Recorded either way.** `024.87` called this half unconfirmed
-        # until this example settled it; a
-        # relation is an Active Record object and `ActiveRecord::Relation`
-        # delegates through `method_missing`, so silence here is the
-        # correct answer and not a gap -- which is what the expectation
-        # below says, measured rather than assumed.
-        expect(messages).not_to include("titel")
-      end
+      # **Recorded either way.** `024.87` called this half unconfirmed
+      # until this example settled it; a
+      # relation is an Active Record object and `ActiveRecord::Relation`
+      # delegates through `method_missing`, so silence here is the
+      # correct answer and not a gap -- which is what the expectation
+      # below says, measured rather than assumed.
+      expect(reported_beside_a_mistake("app/models/rel_diag.rb", source)).not_to include("titel")
     end
 
     # 024.R7, and the roadmap's first 0.3.0 promise. Until now "closed"
@@ -1400,9 +1414,7 @@ end
 
       expect(@client.wait_for_gem_index).to be > 100
 
-      with_file("app/models/quiet_heir.rb", source) do |uri|
-        expect(@client.diagnostic_messages(uri).join(" ")).not_to include("no_such_method_at_all")
-      end
+      expect(reported_beside_a_mistake("app/models/quiet_heir.rb", source)).not_to include("no_such_method_at_all")
     end
 
     it "G23: reports a misspelt call in a controller, whatever the framework added as it booted" do
@@ -1595,27 +1607,25 @@ end
     # closed in reality -- its real definition lives in a gem. Three
     # different ways the chain silently looked complete anyway.
     it "G6: says nothing about a class whose superclass is a gem constant" do
-      with_file("config/gem_parent_probe.rb", <<~RUBY) do |uri|
+      reported = reported_beside_a_mistake("config/gem_parent_probe.rb", <<~RUBY)
         module GemParentProbe
           class Application < Rails::Application
             config.load_defaults 8.1
           end
         end
       RUBY
-        expect(@client.diagnostic_messages(uri, timeout: 6).join(" ")).not_to match(/no method named/i)
-      end
+      expect(reported).not_to match(/no method named/i)
     end
 
     it "G7: says nothing about a class whose superclass is an expression" do
-      with_file("db/migrate_probe.rb", <<~RUBY) do |uri|
+      reported = reported_beside_a_mistake("db/migrate_probe.rb", <<~RUBY)
         class MigrateProbe < ActiveRecord::Migration[8.1]
           def change
             create_table :probes
           end
         end
       RUBY
-        expect(@client.diagnostic_messages(uri, timeout: 6).join(" ")).not_to match(/no method named/i)
-      end
+      expect(reported).not_to match(/no method named/i)
     end
 
     # Regression: diagnostics ran the *raw* template through type
@@ -1624,19 +1634,19 @@ end
     # using its local read as a String, and its `article.errors` was
     # reported as a missing String method.
     it "G9: does not report methods against HTML in an ERB template" do
-      with_file("app/views/articles/_diag_probe.html.erb",
-                "<div>\n  <% if article.errors.any? %>\n    <p>x</p>\n  <% end %>\n</div>\n") do |uri|
-        expect(@client.diagnostic_messages(uri, timeout: 6).join(" ")).not_to match(/String has no method/i)
-      end
+      reported = reported_beside_a_mistake("app/views/articles/_diag_probe.html.erb",
+                                           "<div>\n  <% if article.errors.any? %>\n    <p>x</p>\n  <% end %>\n</div>\n",
+                                           mistake: "<% 1.#{planted} %>\n")
+      expect(reported).not_to match(/String has no method/i)
     end
 
     # Regression: `<%= yield %>` is legal in a layout -- the compiled
     # template is a method body -- but the extracted Ruby is top level,
     # where Prism rejects it. Every Rails layout reported a syntax error.
     it "G10: does not report `yield` in a layout as a syntax error" do
-      with_file("app/views/layouts/probe.html.erb", "<html>\n  <%= yield %>\n</html>\n") do |uri|
-        expect(@client.diagnostic_messages(uri, timeout: 6).join(" ")).not_to match(/yield/i)
-      end
+      reported = reported_beside_a_mistake("app/views/layouts/probe.html.erb", "<html>\n  <%= yield %>\n</html>\n",
+                                           mistake: "<% 1.#{planted} %>\n")
+      expect(reported).not_to match(/yield/i)
     end
 
     # Regression: the receiver position for an inner call was recorded
@@ -1647,15 +1657,14 @@ end
     # method named `[]`". Invisible without model data, which is why no
     # unit test saw it.
     it "G11: attributes an inner call to its own receiver, not the enclosing expression" do
-      with_file("app/models/inner_call_probe.rb", <<~RUBY) do |uri|
+      reported = reported_beside_a_mistake("app/models/inner_call_probe.rb", <<~RUBY)
         class InnerCallProbe
           def run(params)
             User.find(params[:id])
           end
         end
       RUBY
-        expect(@client.diagnostic_messages(uri, timeout: 6).join(" ")).not_to match(/no method named/i)
-      end
+      expect(reported).not_to match(/no method named/i)
     end
 
     # Regression: diagnostics were computed once, when a file was opened,
@@ -1674,6 +1683,7 @@ end
           class EarlyOpenController < ApplicationController
             def destroy
               redirect_to posts_path
+              redirect_to no_such_route_path
             end
           end
         RUBY
@@ -1686,11 +1696,11 @@ end
         # world in which the check never ran: 0.2.0 made a route table
         # that has never loaded answer nothing at all (024.24), so this
         # example passed whether or not anything ever cleared. The
-        # positive assertion is what makes the negative one mean
-        # something -- routes arrived, the file was not touched, and
-        # `posts_path` resolves.
+        # route that does not exist is what makes the silence about the
+        # other mean something -- routes arrived, the file was not
+        # touched, and `posts_path` resolves.
         messages = client.diagnostic_messages(uri, timeout: 20)
-        expect(messages.join(" ")).not_to match(/no route named/i)
+        expect(messages.grep(/no route named/i)).to contain_exactly(a_string_including("no_such_route"))
         expect(Array(client.raw_request("textDocument/definition",
                                         { textDocument: { uri: uri },
                                           position: { line: 2, character: 18 } }))).not_to be_empty
@@ -1721,9 +1731,10 @@ end
     # them reporting the gem's whole API as unknown -- the same false
     # positive, one level down (024.R5).
     it "G14: reports nothing in a test that inherits from a reopened gem class" do
-      uri = @client.open(File.join(self.class.workspace, "test/models/probe_subclass_test.rb"))
+      file = "test/models/probe_subclass_test.rb"
+      source = File.read(File.join(self.class.workspace, file))
 
-      expect(@client.diagnostic_messages(uri, timeout: 10).join(" ")).not_to match(/has no method named/i)
+      expect(reported_beside_a_mistake(file, source)).not_to match(/has no method named/i)
     end
 
     it "G5: reports a call with the wrong number of arguments" do

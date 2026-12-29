@@ -140,8 +140,12 @@ because a number is a claim that the thing exists.
   - found by: Task 064 W5a: vscode-languageclient protocolConverter.js asCodeAction/asWorkspaceEdit
   - A TextDocumentEdit is converted with result.replace(uri, range, newText), without retaining textDocument.version. The version check in client.js belongs to workspace/applyEdit, not this CodeAction path. W7 must drive obtaining an action, changing the buffer, then applying that old action in the real extension host before P3 stale-edit protection is claimed; server identity and serialized version tests do not prove it.
   - unverified: not yet driven against the tree
+- **A misspelt method on a String is not reported where the bundle has prism**
+  - found by: spec/e2e, the Rails fixture, while speeding up the examples about silence
+  - `"".no_such_method` is silent there while the same call on an Integer, an Array, a Symbol or a class of the project is reported. Driven: `call_checker.rb` answers `:surface_open` for `String`, and of the gems in the fixture the three files that open it are `prism/polyfill/append_as_bytes.rb`, `byteindex.rb` and `unpack1.rb`, each `String.include(Module.new { def ... })`: a module with no name, whose `def`s are written out and are not read. Reading them as methods of the receiver is the repair; the control is a block that does anything else, which must still open the class.
+  - driven in the fixture as above; not yet in another application. Active Support requires `minitest`, and `minitest` 6 requires `prism`
 
-**Fifteen items above; the rest was emptied deliberately.** The twenty-one items that had
+**Thirteen items above; the rest was emptied deliberately.** The twenty-one items that had
 accumulated by 0.3.1 were driven and dispositioned in one pass:
 fourteen became `024.306` through `024.319`, and seven left without a
 number. The seven, and why:

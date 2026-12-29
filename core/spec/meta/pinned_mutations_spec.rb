@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "open3"
+require "yaml"
+
 # `042`'s D7. The manifest half, which is safe to run here: every mutation
 # names one place exactly, and every example it names exists and is selected
 # uniquely.
@@ -11,15 +14,43 @@
 # so: a renamed example or a rewritten line makes it fail here, immediately,
 # rather than in CI after a push.
 RSpec.describe "pinned mutations" do
-  def verify_only
+  def self.verify(*arguments)
     script = File.expand_path("../../../scripts/check_pinned_mutations.rb", __dir__)
-    IO.popen(["ruby", script, "--verify-only"], err: %i[child out], &:read)
+    Open3.capture2e("ruby", script, "--verify-only", *arguments)
   end
 
-  it "names one place exactly, and one example, for every decision it claims to pin" do
-    output = verify_only
+  # Asked once: the answer is the same for every example that reads it.
+  before(:context) { @output, @status = self.class.verify }
 
-    expect($?).to be_success, output
+  it "names one place exactly, and one example, for every decision it claims to pin" do
+    expect(@status).to be_success, @output
+  end
+
+  it "refuses an entry whose example is missing, or is one of several" do
+    manifest = File.join(example_tmpdir("ovallsp-pins"), "pins.yml")
+    entry = { "why" => "a pin", "file" => "scripts/check_pinned_mutations.rb", "from" => "ACCEPTED_ROOTS = ", "to" => "",
+              "spec" => "spec/meta/pinned_mutations_spec.rb" }
+    names = ["no example is called this", "pinned mutations", "refuses an entry whose example is missing"]
+    File.write(manifest, YAML.dump(names.map { |name| entry.merge("why" => name, "example" => name) }))
+
+    output, status = self.class.verify("--manifest", manifest)
+
+    expect(status).not_to be_success
+    expect(output).to include("2 of 3 mutation(s)", "`no example is called this` selects 0 examples",
+                              "`pinned mutations` selects 5 examples")
+  end
+
+  # `rspec` exits with an error a dry run does not count as an example.
+  it "refuses a manifest whose specs do not load" do
+    manifest = File.join(example_tmpdir("ovallsp-pins"), "pins.yml")
+    File.write(manifest, YAML.dump([{ "why" => "a pin", "file" => "scripts/check_pinned_mutations.rb",
+                                      "from" => "ACCEPTED_ROOTS = ", "to" => "", "example" => "anything",
+                                      "spec" => "spec/meta/there_is_no_such_spec.rb" }]))
+
+    output, status = self.class.verify("--manifest", manifest)
+
+    expect(status).not_to be_success
+    expect(output).to include("could not be loaded")
   end
 
   # `024.211`. This mode takes an early `next` before anything is written
@@ -33,11 +64,9 @@ RSpec.describe "pinned mutations" do
   # exit status was never wrong: what was false was the sentence, and a
   # sentence is the only thing that can be false here.
   it "does not claim the applying run's conclusion after applying nothing" do
-    output = verify_only
-
-    expect($?).to be_success, output
-    expect(output).to include("Nothing was applied here")
-    expect(output).not_to include("caught by the example that names it")
+    expect(@status).to be_success, @output
+    expect(@output).to include("Nothing was applied here")
+    expect(@output).not_to include("caught by the example that names it")
   end
 
   # **How many decisions are pinned**, which nothing here asserted.
@@ -56,11 +85,9 @@ RSpec.describe "pinned mutations" do
   # an exact number fails on the next one for a reason nobody wants to
   # read.
   it "is pinning a manifest, rather than reporting an empty one consistent" do
-    output = verify_only
-
-    pinned = output[/(\d+) mutation\(s\)/, 1].to_i
+    pinned = @output[/(\d+) mutation\(s\)/, 1].to_i
     expect(pinned).to be >= 50,
                       "the manifest holds #{pinned} mutations. An empty one is consistent with itself and " \
-                      "reports exactly what a full one reports when nothing is wrong (024.151).\n#{output}"
+                      "reports exactly what a full one reports when nothing is wrong (024.151).\n#{@output}"
   end
 end
