@@ -25,18 +25,17 @@ module E2E
     # release has already shipped without its `core/` at all.
     CORE_BIN = ENV.fetch("OVALLSP_E2E_CORE_BIN", File.expand_path("../../bin/ovallsp", __dir__))
 
-    # Where the installed gems are, as they are seen outside the suite's own
-    # bundle -- which is where the extension starts Core. A child of `bundle
-    # exec` sees that bundle alone, and one installed in a directory of its
-    # own (as CI does) hides the gems the projects here depend on. Core then
-    # rightly says nothing about any class, and every example about silence
-    # passes without having asked.
+    # Every place this suite's gems are in. A child of `bundle exec` sees
+    # its bundle alone, and CI installs that in a directory of its own:
+    # RSpec is there, and Rails is where `gem install` put it. A Core that
+    # cannot find a project's gems rightly says nothing about any class, and
+    # every example about silence passes without having asked.
     def self.gem_paths
       @gem_paths ||= begin
         out, status = Open3.capture2(TestEnvironment.clean_env, RbConfig.ruby, "-e", 'print Gem.path.join("\n")')
         raise Error, "could not ask Ruby where its gems are" unless status.success?
 
-        out.split("\n")
+        out.split("\n") | Gem.path
       end
     end
 
