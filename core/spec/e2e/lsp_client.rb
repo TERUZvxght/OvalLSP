@@ -2,6 +2,7 @@
 
 require "json"
 require "open3"
+require_relative "../../../scripts/test_environment"
 
 module E2E
   # Drives a real Core process over stdio the way the extension does:
@@ -23,6 +24,21 @@ module E2E
     # copy carries its own vendored gems and a PLATFORM_MANIFEST, and a
     # release has already shipped without its `core/` at all.
     CORE_BIN = ENV.fetch("OVALLSP_E2E_CORE_BIN", File.expand_path("../../bin/ovallsp", __dir__))
+
+    # Where the installed gems are, as they are seen outside the suite's own
+    # bundle -- which is where the extension starts Core. A child of `bundle
+    # exec` sees that bundle alone, and one installed in a directory of its
+    # own (as CI does) hides the gems the projects here depend on. Core then
+    # rightly says nothing about any class, and every example about silence
+    # passes without having asked.
+    def self.gem_paths
+      @gem_paths ||= begin
+        out, status = Open3.capture2(TestEnvironment.clean_env, RbConfig.ruby, "-e", 'print Gem.path.join("\n")')
+        raise Error, "could not ask Ruby where its gems are" unless status.success?
+
+        out.split("\n")
+      end
+    end
 
     attr_reader :diagnostics_by_uri
 
@@ -47,7 +63,7 @@ module E2E
     def initialize!(trusted: true, capabilities: {})
       request("initialize", {
                 processId: nil, rootUri: "file://#{@root}", capabilities: capabilities,
-                initializationOptions: { workspaceTrusted: trusted }
+                initializationOptions: { workspaceTrusted: trusted, gemPaths: self.class.gem_paths }
               })
       notify("initialized", {})
     end
