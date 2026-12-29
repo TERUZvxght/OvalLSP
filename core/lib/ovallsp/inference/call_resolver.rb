@@ -121,7 +121,20 @@ module Ovallsp
                        .sort_by { |member| member.is_a?(Types::Unknown) ? 0 : 1 }
         call = call.dup.tap { |shared| shared.block = SharedBlock.new(call.block) } if call.block && members.length > 1
         results = members.map { |member| resolve(member, call) }
-        Types.join(results)
+        Types.join(admitting_unknown(results))
+      end
+
+      # What one member answers with `Array[String]` and another with an
+      # Array of nobody knows what is not an Array of String. An array known
+      # to be empty takes nothing from the other.
+      def admitting_unknown(results)
+        types = results.flat_map { |type| type.is_a?(Types::Union) ? type.members : [type] }
+        doubtful = types.grep(Types::Generic).select { |type| type.elements != [] && type.type_args.all?(Types::Unknown) }.map(&:name)
+        types.map do |type|
+          next type unless type.is_a?(Types::Generic) && doubtful.include?(type.name)
+
+          type.with(type_args: type.type_args.map { |argument| Types.join([argument, Types::UNKNOWN]) }, elements: nil)
+        end
       end
 
       def on_unknown(receiver, call)

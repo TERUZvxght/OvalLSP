@@ -814,6 +814,13 @@
     ],
     "parallel": true
   },
+  "spec/ovallsp/diagnostics/unnamed_module_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
   "spec/ovallsp/diagnostics/unread_include_spec.rb": {
     "tier": "integration",
     "resources": [
@@ -1853,6 +1860,13 @@
     "parallel": true
   },
   "spec/ovallsp/features/quick_fix_spec.rb": {
+    "tier": "integration",
+    "resources": [
+      "core"
+    ],
+    "parallel": true
+  },
+  "spec/ovallsp/diagnostics/enumerator_or_items_spec.rb": {
     "tier": "integration",
     "resources": [
       "core"

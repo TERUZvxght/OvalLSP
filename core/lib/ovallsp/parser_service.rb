@@ -4,6 +4,7 @@ require "digest"
 require "set"
 require "prism"
 
+require_relative "interpreter"
 require_relative "library/bodies"
 require_relative "models/naming"
 require_relative "index/symbol_id"
@@ -325,6 +326,8 @@ module Ovallsp
         # The method whose body is being read, and whether it is a class's.
         @method_being_read = nil
         @keywords_of_def = []
+        # What each `Module.new { ... }` that is mixed in is read as part of.
+        @unnamed_modules = {}.compare_by_identity
         # The last `{ name: }` whose value is a method's.
         @implicit = nil
         # How many block or lambda bodies enclose the node being visited.
@@ -1064,6 +1067,8 @@ module Ovallsp
         return unless owner
 
         targets.each do |argument|
+          next if read_unnamed_module(argument, owner, relation)
+
           target = raw_constant_name(argument)
           next @open_surface_owners << [Index::SymbolId.bare_name(owner), relation == :extend ? :singleton : :instance] unless target
 
@@ -1072,6 +1077,30 @@ module Ovallsp
             location: Index::SourceLocation.to_range(argument.location, @lines), nesting: current_nesting
           )
         end
+      end
+
+      # `String.include(Module.new { def byteindex(...) ... end })`: the
+      # module has no name anything could ask about it by, so its methods are
+      # recorded as those of what it is mixed into, when its block is visited.
+      #
+      # Only a block of `def`s. Anything else written there may define what
+      # it does not say, and false leaves the surface to be opened.
+      #
+      # Ruby's own method is the one that runs, except under `prepend`.
+      def read_unnamed_module(argument, owner, relation)
+        return false unless ANCESTOR_RELATIONS.key?(relation) && class_creating_call?(argument) == :module &&
+                            argument.block.is_a?(Prism::BlockNode)
+
+        body = argument.block.body
+        methods = body.is_a?(Prism::StatementsNode) ? body.body : []
+        return false unless methods.any? && methods.all? { |method| method.is_a?(Prism::DefNode) && method.receiver.nil? }
+
+        singleton = relation == :extend
+        return true if relation != :prepend && methods.all? { |method| Interpreter.method?(owner, method.name, singleton: singleton) }
+
+        cref = @cref.in_eval_block(owner)
+        @unnamed_modules[argument] = singleton ? cref.in_singleton_class : cref
+        true
       end
 
       # `Object.const_set(:SESSION, x)`. On anything not named here -- the
@@ -1230,7 +1259,7 @@ module Ovallsp
         # keeps that case right while still containing the leak.
         block_cref =
           if creates_a_class?
-            @cref.in_eval_block(name_being_assigned)
+            @unnamed_modules[@block_owning_call] || @cref.in_eval_block(name_being_assigned)
           elsif (owner = eval_block_owner)
             @cref.in_eval_block(owner == :unnameable ? nil : owner)
           else
@@ -2489,6 +2518,8 @@ module Ovallsp
         # `included do extend Finders end` extends whoever includes this.
         relation = :concern_class_methods if relation == :extend && @in_included_block
         node.arguments.arguments.each do |arg|
+          next if current_owner && !@cref.in_method_body? && read_unnamed_module(arg, current_owner, relation)
+
           target = raw_constant_name(arg)
           # An argument with no statically-known name used to be dropped
           # here, which made "extends a module I cannot name" and
